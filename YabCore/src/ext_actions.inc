@@ -200,17 +200,28 @@ static bool ExtensionActionCommand(Tab& t, NSString* method, NSDictionary* p, NS
     Reply(request, nil, @"page must be an open Yab tab of this profile or its private side"); return true;
   }
   std::string control = t.id, pageID = page->second.id;
-  auto open = [control, pageID, ids, request](int windowId) {
+  auto open = [control, pageID, ids, request](int windowId, int nativeTab) {
     auto c = tabs.find(control), page = tabs.find(pageID);
     if (c == tabs.end() || page == tabs.end() || page->second.closing || !ExtensionActionPageOf(c->second.profile, page->second.profile)) {
       Reply(request, nil, @"Extension action owner closed"); return;
     }
-    ExtensionWithWorker(c->second, ids[0], [control, pageID, windowId, request](ExtensionWorker worker) {
+    ExtensionWithWorker(c->second, ids[0], [control, pageID, windowId, nativeTab, request](ExtensionWorker worker) {
       auto c = tabs.find(control), page = tabs.find(pageID);
       if (c == tabs.end() || page == tabs.end() || page->second.closing || !ExtensionActionPageOf(c->second.profile, page->second.profile)) {
         Reply(request, nil, @"Extension action owner closed"); return;
       }
-      NSString* script = [NSString stringWithFormat:@"(async()=>{const a=chrome.action??chrome.browserAction;if(!a?.openPopup)throw Error('This action cannot open a popup');await a.openPopup({windowId:%d});return true})()", windowId];
+      // An action with no popup: Chrome grants activeTab and dispatches
+      // action.onClicked (CEF patch 0053). Where this CEF can't, the
+      // worker's hook (ChromiumActionHook) kept the extension's onClicked
+      // listeners, and they are called with the tab, as Chrome calls them.
+      // activeTab is not granted that way: the tab carries what the
+      // extension's own host permissions show of it.
+      NSString* script = [NSString stringWithFormat:@"(async()=>{const a=chrome.action??chrome.browserAction,W=%d,T=%d,clicks=globalThis.__yabActionWatch?.clicks;"
+        "if(a?.getPopup&&clicks?.size){let tab=null;if(T>=0)tab=await chrome.tabs.get(T).catch(()=>null);"
+        "if(!tab){const rows=await chrome.tabs.query({windowId:W});tab=rows.length===1?rows[0]:rows.find(t=>t.active)||null}"
+        "if(tab&&!(await a.getPopup({tabId:tab.id}))){if(a.isEnabled&&!(await a.isEnabled(tab.id)))return{clicked:false};"
+        "for(const f of[...clicks]){try{const r=f(tab);if(r&&typeof r.catch==='function')r.catch(e=>console.error(e))}catch(e){console.error(e)}}return{clicked:true}}}"
+        "if(!a?.openPopup)throw Error('This action cannot open a popup');await a.openPopup({windowId:W});return true})()", windowId, nativeTab];
       ExtensionEvaluate(worker, script, [request](NSDictionary* value, NSString* error) { Reply(request, value, error); });
     }, [request](NSDictionary*, NSString* error) { Reply(request, nil, error); });
   };
@@ -223,13 +234,13 @@ static bool ExtensionActionCommand(Tab& t, NSString* method, NSDictionary* p, NS
       !windowID || windowID->GetType() != VTYPE_INT || windowID->GetInt() < 0) {
     Reply(request, nil, @"Native extension tab identity is unavailable"); return true;
   }
-  if (press) open(windowID->GetInt());
+  if (press) open(windowID->GetInt(), tabID->GetInt());
   else ExtensionActionCollect(control, pageID, windowID->GetInt(), tabID->GetInt(), ids, 0, [NSMutableArray new], request);
 #else
   CDP(page->second, @"Browser.getWindowForTarget", @{}, [control, pageID, ids, request, press, open](NSDictionary* r, NSString* error) {
     int windowId = [r[@"windowId"] isKindOfClass:NSNumber.class] ? [r[@"windowId"] intValue] : 0;
     if (error || windowId <= 0) { Reply(request, nil, error ?: @"Chrome did not name the page's window"); return; }
-    if (press) open(windowId);
+    if (press) open(windowId, -1);
     else ExtensionActionCollect(control, pageID, windowId, -1, ids, 0, [NSMutableArray new], request);
   });
 #endif

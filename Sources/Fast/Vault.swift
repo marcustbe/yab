@@ -603,6 +603,8 @@ enum Vault {
     /// says, as it keeps whole seconds and a change within the same second
     /// would read as none (SyncWallet).
     static var changes: Int { changed.withLock { $0.count } }
+    /// Posted, on any thread, each time `changes` moves (SyncCenter).
+    static let changedNote = Notification.Name("yab.vault.changed")
     private static let changed = OSAllocatedUnfairLock(initialState: Changes())
     private struct Changes {
         var count = 0
@@ -655,10 +657,14 @@ enum Vault {
                 state.unpublished[item] = record == nil ? state.writes[item] : nil
             }
         }
+        NotificationCenter.default.post(name: changedNote, object: nil)
     }
 
     /// Items a read of sync's took and then threw away, to be read again.
-    static func again(_ item: String) { changed.withLock { $0.count += 1; $0.items.insert(item) } }
+    static func again(_ item: String) {
+        changed.withLock { $0.count += 1; $0.items.insert(item) }
+        NotificationCenter.default.post(name: changedNote, object: nil)
+    }
 
     /// The items changed since the last ask, once.
     static func changedItems() -> Set<String> { changed.withLock { state in defer { state.items = [] }; return state.items } }

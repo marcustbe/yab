@@ -319,7 +319,7 @@ struct Notice: View {
             ZStack(alignment: .trailing) {
                 words
                     .font(Font(Self.font))
-                    .foregroundStyle(HUD.ink)
+                    .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(width: head, alignment: .trailing)
@@ -336,7 +336,8 @@ struct Notice: View {
         }
         .frame(width: Self.lead + Self.icon + Self.gap + head + tail, height: Self.side, alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
-        .background { if lit { HUD.plate(Self.corner, space: browser.prefs.swatch.color(dark: false, custom: browser.prefs.backdropColor)) } }
+        .background { if lit { HUD.plate(Self.corner, surface: .page) } } // Yap: glass in the window's own light, not the dark HUD
+        .environment(\.noticeGlass, true)
         .noticeFling(.top, token: "\(say.head)|\(say.tail)|\(toaster.nods)|\(tidier.count)|\(flingCall?.flingToken ?? "none")") {
             dismiss(say, call: flingCall)
         }
@@ -405,7 +406,7 @@ struct Notice: View {
         switch say.mark {
         case .symbol(let name):
             Symbol(name, size: Self.icon * 0.72, weight: .medium)
-                .foregroundStyle(Self.tone(name))
+                .foregroundStyle(Self.tone(name, glass: true))
                 .id(name)
         case .emoji(let mark):
             Text(mark)
@@ -413,12 +414,11 @@ struct Notice: View {
                 .id(mark)
         case .broom:
             Broom(sweep: sweep, big: big, small: small)
-                .foregroundStyle(HUD.muted)
+                .foregroundStyle(Palette.muted)
         case .page(let id):
             if let tab = toaster.page, tab.id == id {
                 // The plate is dark in a light window too.
                 Mark(icon: tab.displayIcon, letter: tab.monogram, size: Self.icon)
-                    .environment(\.colorScheme, .dark)
                     .id(id)
             }
         }
@@ -426,8 +426,8 @@ struct Notice: View {
 
     /// A mark is quieter than the words, except a warning's: what didn't
     /// work reads at the words' own weight, with no color to lean on.
-    static func tone(_ mark: String) -> Color {
-        mark.hasPrefix("exclamationmark") ? HUD.ink : HUD.muted
+    static func tone(_ mark: String, glass: Bool = false) -> Color {
+        mark.hasPrefix("exclamationmark") ? (glass ? Palette.ink : HUD.ink) : (glass ? Palette.muted : HUD.muted)
     }
 
     @ViewBuilder private var ending: some View {
@@ -437,7 +437,7 @@ struct Notice: View {
         case .copied:
             Text(Say.copied)
                 .font(Font(Self.font))
-                .foregroundStyle(HUD.ink)
+                .foregroundStyle(Palette.ink)
                 .fixedSize()
                 .padding(.trailing, Self.trail)
         case .keys(let keys):
@@ -616,6 +616,7 @@ struct NoticePlate: View {
 /// inset from its end.
 struct KeyCaps: View {
     let keys: [String]
+    @Environment(\.noticeGlass) private var glass
 
     static var size: CGFloat { Notice.font.pointSize }
     static let lead: CGFloat = 6
@@ -636,7 +637,7 @@ struct KeyCaps: View {
     }
 
     var body: some View {
-        KeyGlyphs(keys: keys.joined(), size: Self.size, tint: HUD.ink)
+        KeyGlyphs(keys: keys.joined(), size: Self.size, tint: glass ? Palette.ink : HUD.ink)
             .environment(\.keyPlate, Self.plate)
             .opacity(0.6)
             .padding(.leading, Self.lead)
@@ -684,19 +685,21 @@ struct ToastButton: ButtonStyle {
         let font: Font
         @State private var hovering = false
         @Environment(\.accessibilityReduceMotion) private var still
+        @Environment(\.noticeGlass) private var glass
 
         var body: some View {
             let pressed = configuration.isPressed
+            let ink = glass ? Palette.ink : HUD.ink
             configuration.label
                 .font(font)
                 .environment(\.keyPlate, ToastButton.plate)
                 .fixedSize()
-                .foregroundStyle(hovering || pressed ? HUD.ink : HUD.muted)
+                .foregroundStyle(hovering || pressed ? ink : (glass ? Palette.muted : HUD.muted))
                 .padding(.horizontal, ToastButton.padding)
                 .frame(height: Notice.side - ToastButton.inset * 2)
                 .background(
                     RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
-                        .fill(HUD.ink.opacity(pressed ? 0.1 : hovering ? 0.06 : 0))
+                        .fill(ink.opacity(pressed ? 0.1 : hovering ? 0.06 : 0))
                 )
                 .contentShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                 .scaleEffect(pressed && !still ? ButtonSize.small.pressed : 1)
@@ -731,5 +734,15 @@ struct NoticeCallTarget: Equatable {
     func show(current: NoticeCallTarget?, reveal: (UUID) -> Bool) -> Result {
         guard current == self else { return .stale }
         return reveal(tab) ? .shown : .missing
+    }
+}
+
+/// The corner's notice on glass in the window's own light (Yap): its words
+/// and buttons in the page's ink, not the dark HUD's white.
+private struct NoticeGlassKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var noticeGlass: Bool {
+        get { self[NoticeGlassKey.self] }
+        set { self[NoticeGlassKey.self] = newValue }
     }
 }

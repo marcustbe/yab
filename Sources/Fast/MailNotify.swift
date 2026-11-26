@@ -301,7 +301,11 @@ final class MailNotify: ObservableObject {
         guard mode != .off else { return [] }
         let threads: [(MailThread, MailSensed?)]
         if mode == .needs, sort.rules.isEmpty {
-            threads = MailSplit.threads(.needs, in: store, now: now)
+            // Needs you's first page, as its list has it; only what came since read whole.
+            let ids = store.facts(now: now).lazy.filter { !$0.snoozed && MailSplit.of($0, now: now) == .needs }
+                .prefix(MailSplit.page).filter { $0.last > since }.map(\.id)
+            let sensed = store.sensed(Array(ids))
+            threads = store.threads(ids: Array(ids)).map { ($0, sensed[$0.id]) }
         } else if mode == .needs {
             let came = store.facts(now: now).filter { !$0.snoozed && $0.inbox && $0.last > since }
             let placed = sort.place(came, me: store.me, answers: sort.answers(store, among: came.map(\.id), now: now), now: now)
@@ -315,14 +319,17 @@ final class MailNotify: ObservableObject {
             threads = store.threads(ids: ids).map { ($0, sensed[$0.id]) }
         } else {
             let snoozed = Set(store.snoozes().map(\.thread))
-            var inbox = store.threads(label: "INBOX", limit: 300).filter { !snoozed.contains($0.id) }
+            // Only what came since is said: the rest left out before it is read.
+            let fresh = store.facts(now: now).lazy.filter { $0.inbox && $0.last > since && !snoozed.contains($0.id) }.prefix(300).map(\.id)
+            var inbox = store.threads(ids: Array(fresh))
             if !sort.rules.isEmpty {
-                let new = Set(inbox.filter { $0.last > since }.map(\.id))
+                let new = Set(inbox.map(\.id))
                 let came = store.facts(now: now).filter { new.contains($0.id) }
                 let placed = sort.place(came, me: store.me, answers: sort.answers(store, among: Array(new), now: now), now: now)
                 inbox = inbox.filter { thread in placed.home[thread.id].map { sort.rules[$0].notify } ?? true }
             }
-            threads = inbox.map { ($0, store.sensed($0.id)) }
+            let sensed = store.sensed(inbox.map(\.id))
+            threads = inbox.map { ($0, sensed[$0.id]) }
         }
         let me = store.me
         let said = store.notified()

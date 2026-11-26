@@ -52,6 +52,7 @@ final class ChromiumDRMExtensionSession {
         for lookup in value.resourceHosts.values { lookup.cancel() }
         value.clearIdentityPages()
         if let core = value.core, let id = value.control, ChromiumProcess.shared.isCurrent(core) {
+            ChromiumProcess.shared.releaseHelper(id)
             Task { try? await core.closeTab(id) }
         }
         value.control = nil; value.core = nil; value.pages = [:]
@@ -79,6 +80,7 @@ final class ChromiumDRMExtensionSession {
             try await ChromiumPrivateProfiles.open(profile, privateMode: privateMode, core: current)
             guard !retired, !Task.isCancelled else { throw CancellationError() }
             let id = try await current.createTab(profile: profile, url: "chrome://extensions/")
+            ChromiumProcess.shared.ownHelper(id)
             do {
                 guard !retired, !Task.isCancelled else { throw CancellationError() }
                 _ = try await current.request("tab.visible", params: ["tab": .string(id), "visible": .bool(false)])
@@ -89,6 +91,7 @@ final class ChromiumDRMExtensionSession {
                 core = current; control = id
                 return (current, id)
             } catch {
+                ChromiumProcess.shared.releaseHelper(id)
                 try? await current.closeTab(id)
                 throw error
             }
@@ -119,7 +122,7 @@ final class ChromiumDRMExtensionSession {
     }
     func catalog() async throws -> [[String: Any]] {
         let result = try await request("ext.bridge.catalog")
-        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any]
+        let object = result.foundation as? [String: Any]
         entries = object?["extensions"] as? [[String: Any]] ?? []
         let enabled = Set(entries.compactMap { $0["id"] as? String })
         for id in identityPages.keys where !enabled.contains(id) { identityPages.removeValue(forKey: id)?.close() }
@@ -163,6 +166,47 @@ final class ChromiumDRMExtensionSession {
         resourceHosts[id] = lookup
         defer { resourceHosts[id] = nil }
         return try await lookup.value
+    }
+    /// Every extension's content scripts and rule files, all extensions at
+    /// once and each in one request: one request a file, in turn, held a
+    /// WebKit page ~0.2 s each time (Yap: 45 files in 9 extensions). A file
+    /// the helper won't hand over (over its 2 MB a file: Viewstats' 2.3 MB
+    /// content script) leaves that one extension out of WebKit pages
+    /// (nil); thrown, it left every extension out.
+    static func sources(of catalog: [[String: Any]], in session: ChromiumDRMExtensionSession) async throws -> [String: [String: String]] {
+        try await withThrowingTaskGroup(of: (String, [String: String]?).self) { group in
+            for entry in catalog {
+                guard let id = entry["id"] as? String, let manifest = entry["manifest"] as? [String: Any] else { continue }
+                var paths = Set<String>()
+                for script in manifest["content_scripts"] as? [[String: Any]] ?? [] { paths.formUnion((script["js"] as? [String] ?? []) + (script["css"] as? [String] ?? [])) }
+                for resource in (manifest["declarative_net_request"] as? [String: Any])?["rule_resources"] as? [[String: Any]] ?? [] { if let path = resource["path"] as? String { paths.insert(path) } }
+                let all = paths.sorted()
+                group.addTask { @MainActor in
+                    var read: [String: String] = [:]
+                    func take(_ part: [String]) async throws {
+                        let response = try await session.request("ext.bridge.files", ["extension": id, "files": part])
+                        for path in part { if let source = response[path].string { read[path] = source } }
+                    }
+                    do {
+                        // The helper takes at most 128 a request.
+                        for start in stride(from: 0, to: all.count, by: 128) {
+                            let part = Array(all[start..<min(start + 128, all.count)])
+                            do { try await take(part) }
+                            // Too much for one reply (Video DownloadHelper's
+                            // 25), or one file refused: each alone, as before.
+                            catch YabCoreError.remote where part.count > 1 { for path in part { try await take([path]) } }
+                        }
+                    } catch YabCoreError.remote(let why) {
+                        NSLog("Chromium extension %@ not in WebKit pages: %@", id, why)
+                        return (id, nil)
+                    }
+                    return (id, read)
+                }
+            }
+            var found: [String: [String: String]] = [:]
+            for try await (id, read) in group { if let read { found[id] = read } }
+            return found
+        }
     }
     static func owns(control: String?, core: AnyObject?, eventTab: String, activeCore: AnyObject?) -> Bool {
         guard let core, let activeCore else { return false }
@@ -243,6 +287,12 @@ final class ChromiumDRMExtensions {
     /// document as it is. Remade every navigation, megabytes of extension
     /// scripts crossed to every web process on each hop of a sign-in.
     private var installed: String?
+    /// What `installed` was worked out from: the same catalog again needs no
+    /// sorted encoding and hash of every manifest to know it.
+    private var installedCatalog: NSArray?
+    /// Frames may be in the helper under this tab since its last unregister
+    /// (an earlier bridge of the same tab may have left some).
+    private var registered = true
     /// The most one answer or one change carries into a WebKit page.
     static let answerLimit = 8 * 1024 * 1024
     static let changeLimit = 256 * 1024
@@ -297,18 +347,35 @@ final class ChromiumDRMExtensions {
             let folders = ExtensionOneList.webKitFolders(Extensions.of(store: tab.pageStore).installed)
             catalog.removeAll { ($0["id"] as? String).map(folders.contains) == true }
         }
-        for index in catalog.indices {
-            guard let id = catalog[index]["id"] as? String, let manifest = catalog[index]["manifest"] as? [String: Any],
-                  !ChromiumDRMExtensionScripts.dynamicResources(manifest).isEmpty else { continue }
-            do { catalog[index]["resourceHost"] = try await session.dynamicResourceHost(id, prepare: true) }
-            catch { NSLog("DRM extension resource origin %@ unavailable: %@", id, String(describing: error)) }
+        // Each extension's origin at once, not one after another: each opens
+        // a hidden page of its own the first time (Yap: 0.45 s for seven).
+        let session = session
+        let hosts = await withTaskGroup(of: (Int, String?).self) { group in
+            for index in catalog.indices {
+                guard let id = catalog[index]["id"] as? String, let manifest = catalog[index]["manifest"] as? [String: Any],
+                      !ChromiumDRMExtensionScripts.dynamicResources(manifest).isEmpty else { continue }
+                group.addTask { @MainActor in
+                    do { return (index, try await session.dynamicResourceHost(id, prepare: true)) }
+                    catch { NSLog("DRM extension resource origin %@ unavailable: %@", id, String(describing: error)); return (index, nil) }
+                }
+            }
+            var found: [Int: String?] = [:]
+            for await (index, host) in group { found[index] = host }
+            return found
         }
+        for (index, host) in hosts { catalog[index]["resourceHost"] = host }
         guard !tab.gone, tab.chromiumProfile == session.profile else { throw CancellationError() }
-        _ = try await session.request("ext.bridge.unregister", ["virtual": tab.id.uuidString])
+        // Nothing registered since the last one: no round trip before the page may load.
+        if registered {
+            _ = try await session.request("ext.bridge.unregister", ["virtual": tab.id.uuidString])
+            registered = false
+        }
         documents = [:]; nextFrame = 0
         resourceNavigations.removeAll()
         let controller = web.configuration.userContentController
-        let revision = Self.revision(catalog)
+        let revision: String
+        if let installed, let installedCatalog, installedCatalog.isEqual(to: catalog) { revision = installed }
+        else { revision = Self.revision(catalog) }
         if revision == installed, scripts.allSatisfy({ mine in controller.userScripts.contains { $0 === mine } }) {
             // Rules come once per extension a site is granted to, then by dnr.changed.
             for (id, entry) in entries where rules[id] == nil
@@ -328,16 +395,12 @@ final class ChromiumDRMExtensions {
         scripts = []
         for id in handlers.keys { controller.removeScriptMessageHandler(forName: "yabChromiumExtension", contentWorld: world(id)) }
         handlers = [:]; entries = [:]
+        let sources = try await ChromiumDRMExtensionSession.sources(of: catalog, in: session)
         for var entry in catalog {
             guard let id = entry["id"] as? String, let manifest = entry["manifest"] as? [String: Any],
                   var files = entry["files"] as? [String: String] else { continue }
-            var paths: [String] = []
-            for script in manifest["content_scripts"] as? [[String: Any]] ?? [] { paths += (script["js"] as? [String] ?? []) + (script["css"] as? [String] ?? []) }
-            for resource in (manifest["declarative_net_request"] as? [String: Any])?["rule_resources"] as? [[String: Any]] ?? [] { if let path = resource["path"] as? String { paths.append(path) } }
-            for path in Set(paths) {
-                let response = try await session.request("ext.bridge.files", ["extension": id, "files": [path]])
-                if let source = response[path].string { files[path] = source }
-            }
+            guard let read = sources[id] else { continue }
+            files.merge(read) { _, new in new }
             entry["files"] = files
             entries[id] = entry
             controller.removeScriptMessageHandler(forName: "yabChromiumExtension", contentWorld: world(id))
@@ -371,6 +434,7 @@ final class ChromiumDRMExtensions {
         }
         for (id, rule) in rules where entries[id] == nil { controller.remove(rule); rules[id] = nil }
         installed = revision
+        installedCatalog = catalog as NSArray
     }
     /// Retain an application-script snapshot across a clear. The release line
     /// also uses this helper to verify WebKit's sticky native registrations.
@@ -430,6 +494,7 @@ final class ChromiumDRMExtensions {
             ["virtual": tab?.id.uuidString ?? "", "document": document.id, "frame": frame,
              "url": sender.absoluteString, "topURL": topURL.absoluteString, "extension": id]
         }
+        registered = true
         do { return try await session.request("ext.bridge.register", params(url)) }
         catch YabCoreError.remote("Invalid virtual frame") where url.scheme == "chrome-extension" {
             return try await session.request("ext.bridge.register", params(topURL))

@@ -2303,8 +2303,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // still, as Arc's does, and the corner says it, with the key after
         // the words until the key has been used.
         NoticeFeedback.success.play()
-        if addressInView && door { copies += 1 }
-        toaster.pop(keys: Teach.shared.keys(after: .copyAddress, action: .copyAddress))
+        // Yap: with the column's plate out, the plate says it itself, a
+        // link and "URL copied" in the address's place, and the corner
+        // stays quiet.
+        let inPlate = (target == nil || target === active) && sidePlated && (sideShown > 0 || sidePeek)
+        if inPlate || (addressInView && door) { copies += 1 }
+        if !inPlate { toaster.pop(keys: Teach.shared.keys(after: .copyAddress, action: .copyAddress)) }
     }
 
     /// Counts copies of the address, from the bar's link or ⇧⌘C alike, so
@@ -3914,14 +3918,19 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     /// ⌘T as its key or File › New Tab presses it: again, with its own
-    /// field up, the field goes, including in a tabless window.
+    /// field up, the field goes, but not in a tabless window (Yap).
     func pressNewTab() {
         let press = { [weak self] in
             guard let self else { return }
+            // In a tabless window its field stays: ⌘T again closed it, and
+            // the window was left empty, with nothing to type in (Yap,
+            // 2026-11-25). It only takes the keys back if it lost them.
             if self.tabs.isEmpty, self.fieldGuest == nil, self.fieldShowing,
                self.query.place == nil, self.query.returnPlace == nil, !self.query.answering {
                 if NSApp.currentEvent?.type == .keyDown, NSApp.currentEvent?.isARepeat == true { return }
-                self.dismiss()
+                // Fresh, as a new tab's: what was half typed goes.
+                self.typed = ""
+                if !(BrowserWindows.shared.window(for: self)?.firstResponder is NSTextView) { self.openFresh() }
                 return
             }
             if self.fieldShowing, self.query.place != nil {
@@ -4598,7 +4607,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // gone, and Arc takes the neighbor rather than walking further back
         // (evals/close-order/close_order.py).
         let agents = Agents.shared
-        let previous: Tab? = activeID == tab.id && !inMail && closeLanded != tab.id ? backTo(leaving: tab) : nil
+        // Yap: closing one of today's tabs lands on the row below it (above
+        // only when it was the last), never on the page before it (Marcus:
+        // "it should automatically go to the tab below not above").
+        // Only with one of today's to land on: the last of them still goes
+        // back to the pin or kept tab looked at before.
+        let byRow = Self.closesDown && tab.pin == nil && !tab.kept && !inMail && activeID == tab.id
+            && tabs.contains { $0.id != tab.id && $0.pin == nil && !$0.kept && !Switcher.agents($0) && !agents.sealed($0) }
+        let previous: Tab? = activeID == tab.id && !inMail && !byRow && closeLanded != tab.id ? backTo(leaving: tab) : nil
 
         // The tab this one was opened from, a pin or a kept tab among them,
         // when the page before has gone: back there, as Arc goes back to the
@@ -4606,7 +4622,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // tabs. Only while it is still open: a pin or kept tab put down
         // since is not woken for it, or closing today's tabs one by one
         // reopened the folder tabs they came from (register #388).
-        let source = previous != nil ? nil : tab.from.flatMap { id in
+        let source = previous != nil || byRow ? nil : tab.from.flatMap { id in
             tabs.first { $0.id == id && $0.id != tab.id && !agents.sealed($0) && !Switcher.agents($0) && !(($0.pin != nil || $0.kept) && $0.asleep) }
         }
 
@@ -4650,7 +4666,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let mail = inMail ? mailPageTab : nil
         let anywhere = inMail
         let today: (Tab) -> Bool = { anywhere || ($0.pin == nil && !$0.kept && !Switcher.agents($0)) }
-        let next = activeID == tab.id ? mail ?? previous ?? source ?? nearestOpen(to: index, in: tabs.filter { $0.id != tab.id }, where: today, aboveFirst: true) : nil
+        let next = activeID == tab.id ? mail ?? previous ?? source ?? nearestOpen(to: index, in: tabs.filter { $0.id != tab.id }, where: today, aboveFirst: !byRow) : nil
         // The next page on screen first, from its last frame, as in Dia:
         // the closed page's teardown and the window's redraw for the switch
         // come after it, not before (Narrow.closeFirst).
@@ -4734,6 +4750,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// sealed folder's, nor a pin or kept tab put down since: none is
     /// woken for it. Putting a retained page down also excludes sleeping
     /// Today's tabs: only a page still live can replace it.
+    /// Yap: ⌘W on one of today's tabs goes to the row below.
+    static var closesDown = true
+
     func backTo(leaving tab: Tab, liveOnly: Bool = false) -> Tab? {
         let agents = Agents.shared
         return tabs.lazy
@@ -7326,13 +7345,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let first: [Command] = [.copyAddress, .duplicate, .reload, .splitView, .closeTab, .bookmarkPage, .reader,
                                 .find, .capture, .privateTab, .reopen, .closeOthers]
         let here = Command.allCases.filter { $0.available(in: self) }
-        let ordered: [Command]
-        if words.isEmpty {
-            ordered = first.filter(here.contains) + here.filter { !first.contains($0) }
-        } else {
-            ordered = here.compactMap { command in command.score(words, in: self).map { (command, $0) } }
-                .sorted { $0.1 > $1.1 }.map(\.0)
-        }
+        // Each command scored once: the sort and the merge below share it.
+        let scored = words.isEmpty ? [] : here.compactMap { command in command.score(words, in: self).map { (command, $0) } }
+            .sorted { $0.1 > $1.1 }
+        let ordered = words.isEmpty ? first.filter(here.contains) + here.filter { !first.contains($0) } : scored.map(\.0)
+        let scores = Dictionary(scored, uniquingKeysWith: { first, _ in first })
         let pageMatches = pageActionMatches(words)
         let commands = ordered.filter { command in
             !pageMatches.contains { $0.0.kind == .page("page-action:" + command.rawValue) }
@@ -7340,7 +7357,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let targets = MenuCommands.targets(in: self)
         if words.isEmpty { return commands + pageMatches.map(\.0) + targets.map(\.offer) }
         return (commands.compactMap { row in
-            if case .command(let command) = row.kind, let score = command.score(words, in: self) { return (row, score) }
+            if case .command(let command) = row.kind, let score = scores[command] { return (row, score) }
             return nil
         } + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } })
             .sorted { $0.1 > $1.1 }.map(\.0)
@@ -7463,11 +7480,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let exactPage = pageMatches.first { Command.normalizedName($0.0.key) == Command.normalizedName(text) }?.0
         let availableCommands = address ? [] : Command.allCases.filter { $0.available(in: self) }
         let menuTargets = address ? [] : MenuCommands.targets(in: self)
+        // Whether the words are each target's whole name, worked out once
+        // and shared by the exact match, the project's and the scores below.
+        let typedName = Command.normalizedName(text)
+        let targetsExact = menuTargets.map { $0.matches(normalized: typedName) }
         let exactCommand = FieldUnder.shared.commands ? availableCommands.first { $0.matchesExactly(text, in: self) } : nil
-        let exactTarget = FieldUnder.shared.commands && placeNamed == nil ? menuTargets.first { $0.matchesExactly(text) } : nil
-        let projectNamed = text.count >= 3 ? menuTargets.first {
-            $0.operation == .openChatProject && ($0.score(text) ?? 0) >= 2
-        } : nil
+        let exactTarget = FieldUnder.shared.commands && placeNamed == nil ? zip(menuTargets, targetsExact).first { $0.1 }?.0 : nil
+        let projectNamed = text.count >= 3 ? zip(menuTargets, targetsExact).first {
+            $0.0.operation == .openChatProject && ($0.0.score(text, exact: $0.1) ?? 0) >= 2
+        }?.0 : nil
         let pasteNamedIntent = !address && Command.pasteAndMatchStyle.namedExactly(text)
             && Command.pasteAndMatchStyle.available(in: self)
         let ending = completing && (address || (saved.isEmpty && !openMatches.named)) && quickExact == nil && !mailNamed && placeNamed == nil
@@ -7493,8 +7514,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 guard let score = command.score(text, in: self) else { continue }
                 things.append((Suggestion(key: command.title(in: self), title: command.keys, url: nil, kind: .command(command)), score))
             }
-            for target in menuTargets {
-                guard let score = target.score(text) else { continue }
+            for (target, exact) in zip(menuTargets, targetsExact) {
+                guard let score = target.score(text, exact: exact) else { continue }
                 things.append((target.offer, score))
             }
             // Passwords is a page of its own and a page of settings too.
@@ -7539,7 +7560,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 // Only rows the list shows count: with Open Tabs or History
                 // off in Settings › Field, a hidden tab doesn't hold it back.
                 let shown = open.contains(where: FieldUnder.shared.wants) || places.contains(where: FieldUnder.shared.wants)
-                if shown, !calledByName(thing.0, text) { return nil }
+                if shown, !calledByName(thing.0, text, targets: menuTargets) { return nil }
                 // Empty-window Close Tab now closes the window itself. Keep
                 // its row discoverable, but require picking it deliberately.
                 // A page's existing full-title Return behavior stays unchanged.
@@ -7919,6 +7940,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private func openPageMatches(matching typed: String) -> (rows: [Suggestion], named: Bool) {
         let needle = typed.trimmingCharacters(in: .whitespaces).lowercased()
         guard !needle.isEmpty else { return ([], false) }
+        // Split once, not again for every tab.
+        let words = Wording.split(needle)
         let windows = BrowserWindows.shared.browsers
         var seen = Set<Tab.ID>()
         // A kept tab or a pin is in every window of its space: this
@@ -7947,10 +7970,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
             .filter { _, tab, _ in asked != .split || splitTakes(tab) }
             .filter { _, tab, _ in
                 guard let url = tab.address else { return false }
-                let address = Address.pretty(url)
-                let match = SavedPageMatch.matches(needle, title: tab.label + " " + tab.title + " " + (tab.homeTitle ?? ""), url: url)
+                let match = SavedPageMatch.matches(words, names: SavedPageMatch.names(
+                    title: tab.label + " " + tab.title + " " + (tab.homeTitle ?? ""), url: url))
                 if match { named = true }
-                return match || address.contains(needle)
+                return match || Address.pretty(url).contains(needle)
             }
             .compactMap { owner, tab, space -> (here: Bool, touched: Date, row: Suggestion)? in
                 guard let url = tab.address else { return nil }
@@ -7984,10 +8007,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The words are a thing's whole name, or one of its other whole names:
     /// "add extension" or "install extension", not "inst".
-    private func calledByName(_ thing: Suggestion, _ words: String) -> Bool {
+    private func calledByName(_ thing: Suggestion, _ words: String, targets: [MenuCommandTarget]) -> Bool {
         let typed = words.trimmingCharacters(in: .whitespaces)
         if case .command(let command) = thing.kind { return command.matchesExactly(typed, in: self) }
-        if let id = thing.menuTargetID, let target = MenuCommands.targets(in: self).first(where: { $0.id == id }) {
+        if let id = thing.menuTargetID, let target = targets.first(where: { $0.id == id }) {
             return target.matchesExactly(typed)
         }
         return Command.normalizedName(thing.key) == Command.normalizedName(typed)
@@ -9414,6 +9437,9 @@ extension Browser {
     func letGo() {
         fullscreenDeparture.stop()
         stopWatching()
+        // Its field's requests, so a window made later at this address
+        // never reads them (they were cleared only by this window's next key).
+        FieldRequest.shown[ObjectIdentifier(self)] = nil
         for tab in tabs + parkedTabs + outside { tab.close() }
     }
 

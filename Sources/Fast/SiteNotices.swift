@@ -39,6 +39,15 @@ enum SiteNotices {
     /// (`Browser.origin`: scheme, host and port).
     static func said(_ origin: String) -> Bool? { Store.settings.object(forKey: key(origin)) as? Bool }
 
+    /// Whether a site may ask at all, as Chrome's "Sites can ask to send
+    /// notifications". Off by default in Yap (2026-11-25): a site never
+    /// asks, and hears no; sites already allowed keep sending.
+    nonisolated static let askKey = "siteNotices.ask"
+    static var mayAsk: Bool {
+        get { Store.settings.bool(forKey: askKey) }
+        set { Store.settings.set(newValue, forKey: askKey) }
+    }
+
     struct Permission: Identifiable, Equatable {
         let origin: String
         let allowed: Bool

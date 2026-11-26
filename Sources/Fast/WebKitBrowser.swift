@@ -356,7 +356,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             element.responds(to: NSSelectorFromString("linkLabel")) ? element.value(forKey: "linkLabel") as? String : nil
         }
         if LinkGap.cut("hover") { return }
-        LinkStatus.shared.pointed(at: url, in: tab(for: webView)?.id, keys: flags, label: label)
+        LinkStatus.shared.pointed(at: url, in: quickTab(for: webView)?.id, keys: flags, label: label)
     }
 
     /// The window a page is in, as WebKit asks for it (private API,
@@ -458,12 +458,22 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         guard identifier.hasPrefix("shield-") else { return }
         Shield.shared.blocked(url, on: webView.configuration.userContentController, quietly: identifier.hasPrefix("shield-quiet-"))
         // For the corner that offers the page its ads back (Unbreak).
-        if let tab = tab(for: webView) { Unbreak.shared.blocked(tab, on: webView.url) }
+        if let tab = quickTab(for: webView) { Unbreak.shared.blocked(tab, on: webView.url) }
     }
 
 }
 
 extension Browser {
+    /// The page's own tab, without looking through every tab: for what is
+    /// asked on every pointer move and blocked load. Only one this window
+    /// handles; anything else, the scan.
+    func quickTab(for webView: WKWebView) -> Tab? {
+        if let tab = (webView as? PageView)?.stateEvents as? Tab, tab.builtPage === webView, tab.delegate === self, !tab.gone {
+            return tab
+        }
+        return tab(for: webView)
+    }
+
     func tab(for webView: WKWebView) -> Tab? {
         tabs.first { $0.builtPage === webView } ?? outside.first { $0.builtPage === webView }
             ?? parkedTabs.first { $0.builtPage === webView }

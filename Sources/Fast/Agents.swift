@@ -525,14 +525,39 @@ final class Agents: ObservableObject {
         return ids
     }
 
-    /// Sessions are retained for the life of the process. Index them once on
-    /// admission, rather than scanning every past task for each MCP poll.
+    /// Sessions are retained while anything may ask for them. Index them
+    /// once on admission, rather than scanning every past task for each
+    /// MCP poll.
     func register(_ session: Session) {
         session.capabilityMembershipChanged = { [assistantTaskChanges] in assistantTaskChanges.invalidate() }
+        forgetEnded()
         sessions.append(session)
         if sessionsByID[session.id] == nil { sessionsByID[session.id] = session }
         // @Published sends before assigning. A synchronous subscriber can
         // read/cache the previous list, so invalidate after admission too.
+        assistantTaskChanges.invalidate()
+    }
+
+    /// An outside agent's session (an MCP client's, a `yab` command's, an
+    /// assistant's) ended this long ago is let go, unless a tab, a
+    /// subagent or the column still names it. It has no chat to come back
+    /// to; each attach makes a new one.
+    nonisolated static let forgetAfter: TimeInterval = 10 * 60
+
+    func forgetEnded(now: Date = Date()) {
+        let stale = sessions.filter { $0.agent == .external && !$0.script && !$0.state.live
+            && $0.ended.map { now.timeIntervalSince($0) > Self.forgetAfter } == true }
+        guard !stale.isEmpty else { return }
+        let tabs = windowTabs
+        let held = Set(tabs.compactMap(\.agent) + tabs.compactMap(\.guest) + sessions.compactMap(\.parent) + [columnChat].compactMap { $0 })
+        let gone = Set(stale.map(\.id).filter { !held.contains($0) && leftUntil[$0] == nil })
+        guard !gone.isEmpty else { return }
+        sessions.removeAll { gone.contains($0.id) }
+        for id in gone {
+            sessionsByID[id] = nil
+            waiters[id] = nil
+            quieting.removeValue(forKey: id)?.cancel()
+        }
         assistantTaskChanges.invalidate()
     }
 
@@ -814,6 +839,22 @@ final class Agents: ObservableObject {
         }
     }
 
+    /// A chat whose words grew, by its id, at most ten times a second each:
+    /// its column draws them (ChatFeed) without every agent view and the
+    /// chat list going through a step (changed).
+    let streamed = PassthroughSubject<String, Never>()
+    private var wording: Set<String> = []
+
+    private func wordsChanged(_ session: Session) {
+        let id = chatRoot(session)?.id ?? session.id
+        guard wording.insert(id).inserted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            self.wording.remove(id)
+            self.streamed.send(id)
+        }
+    }
+
     func note(_ session: Session, _ event: String) {
         session.events.append(event)
         if session.events.count > 400 { session.events.removeFirst(100) }
@@ -829,17 +870,21 @@ final class Agents: ObservableObject {
     func touch(_ id: String?, _ what: String, step: Bool = true) {
         guard let session = session(id) else { return }
         session.touched = Date()
-        if session.knowing, let host = Agents.readHost(what) { session.seen.insert(host) }
+        let saw = session.knowing && Agents.readHost(what).map { session.seen.insert($0).inserted } == true
         // An agent the browser runs says what it does in its own stream;
         // only one that came on its own is told about here.
-        if session.agent == .external, step { note(session, what) } else { objectWillChange.send() }
+        if session.agent == .external, step { note(session, what) }
+        // A touch shows only on an attached agent (its dot, Session.busy)
+        // or as a site seen: a task's own steps come through its stream,
+        // so each of its calls doesn't redraw every agent view again.
+        else if session.state == .attached || saw { objectWillChange.send() }
+        guard session.state == .attached else { return }
         calm?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.objectWillChange.send() }
         calm = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 5.2, execute: work)
         // One that came on its own never says its turn is over: quiet this
         // long, its tabs and folder stop wearing the face.
-        guard session.state == .attached else { return }
         quieting[session.id]?.cancel()
         let quiet = DispatchWorkItem { [weak self] in
             self?.quieting[session.id] = nil
@@ -1573,6 +1618,16 @@ final class Agents: ObservableObject {
         let plans = PlanAccounts.shared
         let other = Agents.other(session.cli)
         let here = { (cli: String) in AgentSetupModel.binary(cli, in: shell) != nil }
+        // What yab last heard says this plan has room: a chat you're
+        // waiting on starts now and the plan is asked alongside it. One that
+        // turns out full is handed over on its first refusal (startsOver),
+        // as one whose room nobody knew is.
+        if !session.remembering, !session.quiet, session.remoteTask == nil,
+           plans.hasRoom(session.cli, skipping: session.spent) {
+            let cli = session.cli
+            Task { await plans.ask(cli, found: shell) }
+            return
+        }
         // Both asked at once; the other's answer waited for only if needed.
         let theirs = here(other) && AgentSetup.connected(other) ? Task { await plans.ask(other, found: shell) } : nil
         await plans.ask(session.cli, found: shell)
@@ -3137,6 +3192,10 @@ final class Agents: ObservableObject {
         let state = session.overtime && state == .stopped ? State.done : state
         let was = session.overtime ? State.running : session.state
         if session.state != .stopped || state == .stopped || session.overtime { session.state = state }
+        if session.state == .failed {
+            let cli = session.cli + "|"
+            signedInSeen = signedInSeen.filter { !$0.key.hasPrefix(cli) }
+        }
         if session.state == .failed, was.live {
             FeedbackDiagnostics.shared.providerFailure(cli: session.cli, status: ChatProblem(session.result, agent: "").status)
         }
@@ -3279,11 +3338,17 @@ final class Agents: ObservableObject {
     private func heard(_ data: Data, from session: Session) {
         guard !data.isEmpty else { return }
         session.partial.append(data)
-        while let newline = session.partial.firstIndex(of: 0x0A) {
-            let line = session.partial[session.partial.startIndex..<newline]
-            session.partial = Data(session.partial[session.partial.index(after: newline)...])
-            guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-            hear(event, on: session)
+        // Every whole line at once, the rest kept in one copy per chunk.
+        if let last = session.partial.lastIndex(of: 0x0A) {
+            let whole = session.partial[session.partial.startIndex..<last]
+            session.partial = Data(session.partial[session.partial.index(after: last)...])
+            let run = session.providerRun
+            for line in whole.split(separator: 0x0A) {
+                // A line that started the turn over leaves the rest unread, as before.
+                guard session.providerRun == run else { break }
+                guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                hear(event, on: session)
+            }
         }
         // The exit callback can precede already-buffered final JSON. A late
         // result still belongs to this run and may be its first thread id.
@@ -3508,9 +3573,11 @@ final class Agents: ObservableObject {
                     guard let words = delta["text"] as? String else { break }
                     if session.textOnly { session.result += words }
                     session.items.grow(message + ".text", by: words, at: Date())
+                    wordsChanged(session)
                 case "thinking_delta":
                     guard let words = delta["thinking"] as? String else { break }
                     session.items.grow(message + ".thinking", by: words, kind: .thinking, at: Date())
+                    wordsChanged(session)
                 default:
                     break
                 }
@@ -3687,6 +3754,7 @@ final class Agents: ObservableObject {
                 guard !session.remembering else { continue }
                 if session.textOnly { session.result += words }
                 session.items.grow(id, by: words, at: Date())
+                wordsChanged(session)
             case .failed(let error, let fatal):
                 if !session.remembering { session.result = error }
                 if PlanAccounts.limitWords(error) { session.limitHit = true }
@@ -3714,12 +3782,15 @@ final class Agents: ObservableObject {
             case .thinking(let id, let words):
                 guard !session.remembering else { continue }
                 session.items.grow(id, by: words, kind: .thinking, at: Date())
+                wordsChanged(session)
             case .planned(let id, let words):
                 guard !session.remembering else { continue }
                 session.items.grow(id, by: words, kind: .plan, at: Date())
+                wordsChanged(session)
             case .output(let id, let words):
                 guard !session.remembering else { continue }
                 session.items.printed(id, words)
+                wordsChanged(session)
             case .checklist(let turn, let text):
                 guard !session.remembering, !text.isEmpty else { continue }
                 session.items.put(ChatItem(id: "plan." + turn, kind: .plan, text: text, state: .done), at: Date())
@@ -3936,8 +4007,23 @@ final class Agents: ObservableObject {
 
     // MARK: - signing in
 
+    /// A yes from the sign-in check, per agent, copy and account, for a
+    /// few minutes: the next chat doesn't start a second CLI first. A
+    /// failed run forgets its agent's (finish), so a sign-in gone bad is
+    /// asked again.
+    private var signedInSeen: [String: Date] = [:]
+    nonisolated static let signedInFresh: TimeInterval = 5 * 60
+
     private func signedIn(_ session: Session, binary: String, env: [String: String]) async -> Bool {
         guard dispatchAllowed(session), let permit = session.providerPermit else { return false }
+        let key = "\(session.cli)|\(session.account ?? "")|\(binary)"
+        if let seen = signedInSeen[key], Date().timeIntervalSince(seen) < Self.signedInFresh { return true }
+        let yes = await checkSignedIn(session, binary: binary, env: env, permit: permit)
+        if yes { signedInSeen[key] = Date() } else { signedInSeen[key] = nil }
+        return yes
+    }
+
+    private func checkSignedIn(_ session: Session, binary: String, env: [String: String], permit: ProviderLaunchPermit) async -> Bool {
         if session.agent == .cursor { return await CursorRunner.identify(binary: binary, env: env, permit: permit).signedIn }
         let ran = await Shell.timed(binary, Agents.signInCheck(session.cli), env: env, permit: permit, captureErrors: true)
         let (code, output) = (ran.code, ran.output)

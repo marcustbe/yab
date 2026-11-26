@@ -342,6 +342,15 @@ public final class MailStore: @unchecked Sendable {
     }
     private var meKept = ""
     private let meLock = NSLock()
+    /// The threads MailPromise read last, each as it stood then (its last
+    /// mail, how many, its labels): one that hasn't changed isn't read
+    /// again. In memory only, so a launch reads them all once.
+    var promisesRead: [String: String] {
+        get { readLock.lock(); defer { readLock.unlock() }; return promisesReadKept }
+        set { readLock.lock(); promisesReadKept = newValue; readLock.unlock() }
+    }
+    private var promisesReadKept: [String: String] = [:]
+    private let readLock = NSLock()
     private let queue: DispatchQueue
     private var connection: SQLiteConnection?
     private var db: OpaquePointer? { connection?.handle }
@@ -1312,7 +1321,17 @@ public final class MailStore: @unchecked Sendable {
 
     /// Threads in the inbox with mail not yet read: the Dock's Unread.
     public func unreadThreads() -> Int {
-        queue.sync { Int(int("SELECT COUNT(DISTINCT thread) FROM messages WHERE labels LIKE '%|INBOX|%' AND labels LIKE '%|UNREAD|%'", []) ?? 0) }
+        queue.sync {
+            // The threads' tallies narrow it first: only those with mail in
+            // the inbox and mail unread read their messages, not all of them.
+            guard tallied else {
+                return Int(int("SELECT COUNT(DISTINCT thread) FROM messages WHERE labels LIKE '%|INBOX|%' AND labels LIKE '%|UNREAD|%'", []) ?? 0)
+            }
+            return Int(int("""
+            SELECT count(*) FROM threads t WHERE t.inbox = 1 AND t.unread = 1 AND EXISTS (SELECT 1 FROM messages m
+              WHERE m.thread = t.id AND m.labels LIKE '%|INBOX|%' AND m.labels LIKE '%|UNREAD|%')
+            """, []) ?? 0)
+        }
     }
 
     /// Every message here, or only those with their bodies.
@@ -2040,6 +2059,24 @@ public final class MailStore: @unchecked Sendable {
     public func lastFromOthers(_ thread: String) -> String? {
         queue.sync {
             string("SELECT id FROM messages WHERE thread = ? AND from_addr != ? ORDER BY at DESC LIMIT 1", [thread, me])
+        }
+    }
+
+    /// The same for many threads at once, by thread.
+    public func lastFromOthers(_ threads: [String]) -> [String: String] {
+        guard !threads.isEmpty else { return [:] }
+        let me = me
+        return queue.sync {
+            var out: [String: String] = [:]
+            for start in stride(from: 0, to: threads.count, by: 400) {
+                let chunk = Array(threads[start..<min(threads.count, start + 400)])
+                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                for row in query("SELECT thread, id, max(at) FROM messages WHERE thread IN (\(marks)) AND from_addr != ? GROUP BY thread",
+                                 chunk + [me]) {
+                    if let thread = row[0] as? String, let id = row[1] as? String { out[thread] = id }
+                }
+            }
+            return out
         }
     }
 
@@ -3511,6 +3548,10 @@ public final class MailStore: @unchecked Sendable {
     }
 
     public var pendingOps: Int { queue.sync { Int(int("SELECT count(*) FROM ops", []) ?? 0) } }
+
+    /// Every op in the journal, by its seq: those gone after a flush went,
+    /// or were given up.
+    public var opSeqs: [Int64] { queue.sync { query("SELECT seq FROM ops", []).compactMap { $0.first as? Int64 } } }
 
     /// Those of these ops still in the journal: the rest went, or were given up.
     public func pending(_ seqs: [Int64]) -> Set<Int64> {

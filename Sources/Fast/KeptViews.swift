@@ -28,7 +28,9 @@ struct KeptLine: View {
         // While Tidy waits for its answer the words go and the line waves,
         // as Arc's does (TidyTabs.swift).
         let tidying = browser.tabsTidying
-        let clears = browser.canTidyNow && !tidying
+        // No Tidy or Clear words on the line: both stay in its right-click
+        // menu and the Tabs menu.
+        let clears = false
         let sorts = clears && browser.canTidyTabs
         let density = Density.current
         // The line stops short of the word rather than running under a
@@ -86,6 +88,8 @@ struct KeptLine: View {
             }
         }
         .animation(Motion.quick, value: browser.columnHovered)
+        // No line drawn under the address (Yap): its room and its menu stay.
+        .opacity(0)
         // From the rows' icons to as far in from the other end; the word's
         // letters end there too.
         .padding(.leading, SideBar.inner)

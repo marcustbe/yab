@@ -17,6 +17,9 @@ public enum Palette {
     public static let hairline = Color(nsColor: NS.hairline)   // neutral-200 · neutral-800
     public static let wash = Color(nsColor: NS.wash)           // the live tab
     public static let hover = Color(nsColor: NS.hover)         // the one under the pointer
+    /// A button that has a wash at rest, under the pointer: a step darker
+    /// in the light, never lighter.
+    public static let washHover = Color(nsColor: NS.washHover)
     /// What went well, said in words: a mail Sent, a step done. Deep
     /// enough to read as words on the light ground, bright on the dark.
     public static let success = Color(nsColor: NS.success)
@@ -42,6 +45,7 @@ public enum Palette {
         public static let hairline = pair(0.91, 0.20)
         public static let wash = pair(0.937, 0.175)
         public static let hover = pair(0.965, 0.15)
+        public static let washHover = pair(0.905, 0.15)
         /// #1D8A3A · #30D158.
         public static let success = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -187,7 +191,9 @@ extension Palette {
     public static func hover(on tone: Tone?) -> Color {
         guard let tone else { return hover }
         guard tone.lifted, tone.glass || !tone.blank else { return ink.opacity(0.06) }
-        return .white.opacity(tone.scheme == .dark ? 0.07 : 0.3)
+        // In the light a row under the pointer darkens, as a Mac sidebar's
+        // does, rather than lifting toward the open tab's white.
+        return tone.scheme == .dark ? .white.opacity(0.07) : .black.opacity(0.05)
     }
     /// A ground that is there at rest, a pin's and the address plate's: the
     /// open tab's wash, lighter. Under the pointer it comes a step toward

@@ -78,8 +78,13 @@ final class Hotkeys: ObservableObject {
             NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             },
-            NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+            // The menu bar only: every context menu, a page's included,
+            // opened a few milliseconds later for it.
+            NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let menu = note.object as? NSMenu, menu === NSApp.mainMenu else { return }
+                    self?.refresh()
+                }
             },
         ]
         // These menu titles change with the selected window, sidebar and
@@ -200,8 +205,10 @@ final class Hotkeys: ObservableObject {
         }
         // And what the menu shows, which is the same once AppKit has read it.
         if let menu = NSApp?.mainMenu {
+            // The menu walked once, not once for each title.
+            let items = Hotkeys.itemsByTitle(in: menu)
             for (title, _) in Hotkeys.items where found[title] == nil {
-                if let item = Hotkeys.item(titled: title, in: menu), !item.keyEquivalent.isEmpty,
+                if let item = items[title], !item.keyEquivalent.isEmpty,
                    let keys = Hotkeys.spell(item) {
                     found[title] = keys
                 }
@@ -215,9 +222,15 @@ final class Hotkeys: ObservableObject {
     /// What the person set in App Shortcuts, the app's own over everyone's:
     /// each item's title, and its keys in App Shortcuts' writing.
     static func userKeys() -> [String: String] {
-        let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["NSUserKeyEquivalents"] as? [String: String] ?? [:]
-        let own = Bundle.main.bundleIdentifier
-            .flatMap { UserDefaults.standard.persistentDomain(forName: $0)?["NSUserKeyEquivalents"] as? [String: String] } ?? [:]
+        // The one key from each domain, not a copy of the whole domain: the
+        // app's holds every setting yab has, and this is asked after any of
+        // them changes.
+        func read(_ domain: CFString) -> [String: String] {
+            CFPreferencesCopyValue("NSUserKeyEquivalents" as CFString, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                as? [String: String] ?? [:]
+        }
+        let global = read(kCFPreferencesAnyApplication)
+        let own = Bundle.main.bundleIdentifier.map { read($0 as CFString) } ?? [:]
         var out: [String: String] = [:]
         for (name, value) in global.merging(own, uniquingKeysWith: { _, mine in mine }) {
             // A title alone, or the item's path from the menu bar down, each
@@ -233,7 +246,7 @@ final class Hotkeys: ObservableObject {
     static func normalizedUserKeys(_ raw: [String: String], visibleTitles: [Shortcut.Action: String]) -> [String: String] {
         var out = raw
         for (action, titles) in titleVariants {
-            let canonical = Shortcut.titles[action] ?? titles[0]
+            let canonical = Shortcut.title(action) ?? titles[0]
             let preferred = [visibleTitles[action], canonical].compactMap { $0 } + titles
             if let value = preferred.compactMap({ raw[$0] }).first { out[canonical] = value }
         }
@@ -305,12 +318,19 @@ final class Hotkeys: ObservableObject {
         return nil
     }
 
-    private static func item(titled title: String, in menu: NSMenu) -> NSMenuItem? {
-        for item in menu.items {
-            if item.title == title { return item }
-            if let sub = item.submenu, let deeper = self.item(titled: title, in: sub) { return deeper }
+    /// Every item by its title, the first found as the menus are read
+    /// down, each item before its submenu.
+    static func itemsByTitle(in menu: NSMenu) -> [String: NSMenuItem] {
+        var found: [String: NSMenuItem] = [:]
+        func walk(_ menu: NSMenu) {
+            for item in menu.items {
+                let title = item.title
+                if found[title] == nil { found[title] = item }
+                if let sub = item.submenu { walk(sub) }
+            }
         }
-        return nil
+        walk(menu)
+        return found
     }
 
     /// An item's key equivalent, as KeyGlyphs spells keys.

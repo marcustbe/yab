@@ -496,6 +496,15 @@ final class Extensions: NSObject, ObservableObject {
     /// Once a run: its turn, or sooner for pages waiting (`promote`).
     private var launchBegan = false
 
+    /// No WebKit page needs them any more (`watchForRest`): unloaded and at
+    /// rest as at launch, until the next WebKit page wakes them.
+    func restAgain() {
+        guard launchBegan, Extensions.restsForChromium else { return }
+        for id in Array(contexts.keys) { unload(id) }
+        launchBegan = false
+        Extensions.rest(self)
+    }
+
     /// The enabled ones loaded, as a launch loads them.
     func launch() async {
         guard !launchBegan else { return }
@@ -1780,7 +1789,7 @@ final class Extensions: NSObject, ObservableObject {
             browser?.announce("Couldn't copy the extension", mark: "exclamationmark.triangle")
             return
         }
-        Task { try? await admit(staged, as: id, fromStore: false, finalFolder: Extensions.folder(for: id), confirm: confirm || !Store.testing, source: source, giving: giving) }
+        Task { try? await admit(staged, as: id, fromStore: false, finalFolder: Extensions.folder(for: id), confirm: confirm || !(Store.testing || Store.development), source: source, giving: giving) }
     }
 
     /// Takes the extension up again, the way Chrome's reload button does

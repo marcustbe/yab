@@ -1353,6 +1353,10 @@ final class IconRelay: NSObject, PageScriptReceiving {
             if let snapshot = message.body as? [String: String],
                let title = snapshot["title"], let icon = snapshot["icon"] {
                 tab.observedCountIcon(title: title, icon: icon)
+                // The document's head is in (DOMContentLoaded): its icon is
+                // asked for now, not after every image and script has
+                // loaded, which kept a letter on the tab for seconds.
+                if snapshot["first"] == "1" { Favicons.shared.fetch(for: tab) }
             } else {
                 Favicons.shared.fetch(for: tab, changed: true)
             }
@@ -1390,12 +1394,14 @@ final class IconRelay: NSObject, PageScriptReceiving {
       // the engine's independently scheduled title event and icon download.
       // No settling delay: revoke permission before a new icon can be worn.
       var revision = 0, proof = '';
-      function prove() {
+      function prove(first) {
         var icon = revision + ':' + icons();
         var now = JSON.stringify([document.title, icon]);
         if (now === proof) return;
         proof = now;
-        h.postMessage({ title: document.title, icon: icon });
+        var said = { title: document.title, icon: icon };
+        if (first) said.first = '1';
+        h.postMessage(said);
       }
       function iconLink(node) {
         return node.nodeName === 'LINK' && /icon/i.test(node.getAttribute('rel') || '');
@@ -1422,7 +1428,7 @@ final class IconRelay: NSObject, PageScriptReceiving {
         prove();
       }).observe(document.head, { childList: true, subtree: true, characterData: true,
         attributes: true, attributeOldValue: true, attributeFilter: ['href', 'rel', 'media', 'sizes', 'type'] });
-      prove();
+      prove(true);
       var seen = icons(), timer = 0;
       function tell() {
         timer = 0;

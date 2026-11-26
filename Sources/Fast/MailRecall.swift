@@ -299,9 +299,10 @@ final class MailRecall {
     private init() {}
 
     /// An account's engine came up (MailCenter.make): its memory opened and
-    /// fed by its sync, unless the memory is turned off.
+    /// fed by its sync, unless the memory is turned off or agents aren't
+    /// let in (nothing could ask it).
     func attach(_ engine: MailCenter.Engine) {
-        guard Self.allowed else { return }
+        guard Self.wanted else { return }
         let memory = kept[engine.account]?.memory ?? MailMemory(file: MailMemory.file(for: engine.account))
         // Gmail saying slow down stops the memory rather than holding it:
         // the sync and the ops are the ones that should wait it out.
@@ -325,11 +326,21 @@ final class MailRecall {
     }
 
     /// The memory turned on or off, paused, or agents let in or out.
-    /// Off deletes every account's memory; on opens them.
+    /// Off deletes every account's memory; agents out closes them, kept
+    /// for when they are let in again; on opens them.
     func turn() {
         guard Self.allowed else {
             for account in Array(kept.keys) { drop(account) }
             for account in MailCenter.shared.accounts { MailMemory.delete(MailMemory.file(for: account)) }
+            return
+        }
+        guard Self.wanted else {
+            for (account, gone) in kept {
+                MailMemory.attach(nil, to: gone.store)
+                Task { await gone.build.cancel() }
+                gone.memory.close()
+                kept[account] = nil
+            }
             return
         }
         for engine in MailCenter.shared.engines.values where kept[engine.account] == nil { attach(engine) }

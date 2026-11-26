@@ -1139,6 +1139,15 @@
     // behind still gets its dots placed.
     if (document.visibilityState === 'visible') requestAnimationFrame(markPlace); else setTimeout(markPlace, 0);
   }
+  // The twice-a-second look, only while the page is in sight: a tab
+  // behind kept reading every marked box's place, for as long as its
+  // form stayed unsent. Back in sight, everything is placed at once.
+  function markTicked() {
+    if (document.visibilityState === 'visible') markMoved();
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') markMoved();
+  });
   function mark(el, how) {
     if (!el || !how || !DOT[how.c]) return;
     unmark(el);
@@ -1156,7 +1165,7 @@
     markMoved();
     // A page moves its boxes without scrolling too, a message shown
     // above one: looked at twice a second while any dot is up.
-    if (!markTick) markTick = setInterval(markMoved, 500);
+    if (!markTick) markTick = setInterval(markTicked, 500);
   }
   function unmark(el) {
     marks = marks.filter(function (m) { if (m.el !== el) return true; m.dot.remove(); return false; });
@@ -1400,7 +1409,7 @@
       root.appendChild(ring);
     }
     ring.style.boxShadow = '0 0 0 2px ' + guide.accent;
-    if (!markTick) markTick = setInterval(markMoved, 500);
+    if (!markTick) markTick = setInterval(markTicked, 500);
     markMoved();
   }
   function ringPlace() {
@@ -1528,7 +1537,7 @@
       fileRing.style.boxShadow = '0 0 0 2px ' + (guide ? guide.accent : '#007AFF');
       markLayer().appendChild(fileRing);
       fileRingPlace();
-      if (!markTick) markTick = setInterval(markMoved, 500);
+      if (!markTick) markTick = setInterval(markTicked, 500);
     }
     // A press on the page, not on the list, puts the list away.
     if (!fileAway) {

@@ -180,12 +180,15 @@ extension Mcp {
             }
         },
         McpTool("snapshot", .read("Read Page"),
-                "Read a web page in a browser tab as an accessibility tree with ref ids. interactive (default true) lists what can be clicked, typed into, hovered or scrolled, headings and status messages; false gives the whole page's text structure. ref narrows it to one element's subtree. Other sites' frames (payment forms) are read in place, their refs like f1e3. A ref keeps naming its element while it is on the page.",
-                ["tab": tab, "interactive": ["type": "boolean"], "ref": ref],
+                "Read a web page in a browser tab as an accessibility tree with ref ids. interactive (default true) lists what can be clicked, typed into, hovered or scrolled, headings and status messages; false gives the whole page's text structure. ref narrows it to one element's subtree, within to a CSS selector's (main, form, [role=dialog]). Rows alike side by side read as one: e218–e222 button \"New\" ×5, each ref still usable. Other sites' frames (payment forms) are read in place, their refs like f1e3. A ref keeps naming its element while it is on the page. inspect: words or a CSS selector, answered instead of the tree with each match, hidden ones and those the tree leaves out too: tag, role, name, ref, shown or what hides it, size and place, data-*, aria-* and disabled, and its ancestors; limit caps the matches (10, at most 30).",
+                ["tab": tab, "interactive": ["type": "boolean"], "ref": ref, "within": ["type": "string"],
+                 "inspect": ["type": "string"], "limit": ["type": "integer", "minimum": 1, "maximum": 30]],
                 required: ["tab"],
                 phone: true) { name, input, id in
             var request: [String: Any] = ["do": "snapshot", "id": id ?? "", "interactive": input["interactive"] as? Bool ?? true]
             if let ref = input["ref"] { request["ref"] = ref }
+            for key in ["within", "inspect"] { if let value = input[key] as? String, !value.isEmpty { request[key] = value } }
+            if let limit = (input["limit"] as? NSNumber)?.intValue { request["limit"] = limit }
             let got = ask(request)
             return done(got) { text(page(got, tab: id)) }
         },
@@ -371,7 +374,8 @@ extension Mcp {
             if let ref = input["ref"] { request["ref"] = ref }
             let got = patient(request)
             return done(got) {
-                usleep(500_000)
+                // Until the page has taken them and gone still, not a fixed half second.
+                _ = ask(["do": "settle", "id": id ?? "", "seconds": 5, "followup": true])
                 let names = (got["files"] as? [String] ?? []).joined(separator: ", ")
                 return allowed(got, text("Gave the page \(names). Check the page shows them before you send anything.\n\n" + page(ask(["do": "snapshot", "id": id ?? "", "interactive": true]), tab: id)))
             }

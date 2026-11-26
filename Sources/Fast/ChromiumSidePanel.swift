@@ -56,6 +56,44 @@ final class ChromiumSidePanel: ObservableObject {
         weak var browser: Browser?
         var finished = false
         var failed = false
+        private final class Waiter { var continuation: CheckedContinuation<Void, Never>?; init(_ c: CheckedContinuation<Void, Never>) { continuation = c } }
+        private var waiters: [Waiter] = []
+
+        /// Until the page's next navigation event, or `seconds` at most:
+        /// what waited for a load looked every 100 ms.
+        @MainActor func next(within seconds: Double) async {
+            guard seconds > 0 else { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let waiter = Waiter(continuation)
+                waiters.append(waiter)
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(seconds))
+                    guard let resume = waiter.continuation else { return }
+                    waiter.continuation = nil
+                    self?.waiters.removeAll { $0 === waiter }
+                    resume.resume()
+                }
+            }
+        }
+
+        /// The page loaded what it went to (`ready`), failed, or `seconds` passed.
+        @MainActor func load(within seconds: Double, ready: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while true {
+                if failed || Task.isCancelled { return false }
+                if finished, ready() { return true }
+                let left = deadline.timeIntervalSinceNow
+                if left <= 0 { return false }
+                // A look now and then too, for a state no event announces.
+                await next(within: min(left, 0.5))
+            }
+        }
+
+        private func wake() {
+            let woken = waiters
+            waiters.removeAll()
+            for waiter in woken { if let resume = waiter.continuation { waiter.continuation = nil; resume.resume() } }
+        }
 
         func page(_ page: any PageHandle, navigation event: PageNavigationEvent) {
             switch event {
@@ -65,9 +103,10 @@ final class ChromiumSidePanel: ObservableObject {
                 if (error as NSError).code != NSURLErrorCancelled { failed = true }
             case .redirected, .committed: break
             }
+            wake()
         }
 
-        func page(_ page: any PageHandle, ended reason: PageEnd?) { failed = true }
+        func page(_ page: any PageHandle, ended reason: PageEnd?) { failed = true; wake() }
 
         func page(_ page: any PageHandle, open popup: PagePopup, reply: @escaping @MainActor (UUID?) -> Void) {
             if let url = popup.action.request.url, url.scheme == "https" || url.scheme == "http", let browser {
@@ -451,12 +490,10 @@ final class ChromiumSidePanel: ObservableObject {
     private func read(_ panel: Panel, nativeTab: Int?) async -> Options? {
         guard let manifest = URL(string: "chrome-extension://\(panel.extensionID)/manifest.json") else { return nil }
         panel.tab.go(to: manifest)
-        for _ in 0..<60 {
-            if panel.events.failed { return nil }
-            if panel.events.finished, !panel.tab.page.isLoading,
-               panel.tab.page.url?.host == panel.extensionID { break }
-            try? await Task.sleep(for: .milliseconds(100))
+        let loaded = await panel.events.load(within: 6) {
+            !panel.tab.page.isLoading && panel.tab.page.url?.host == panel.extensionID
         }
+        if !loaded, panel.events.failed { return nil }
         return await options(panel.extensionID, nativeTab: nativeTab, in: panel)
     }
 

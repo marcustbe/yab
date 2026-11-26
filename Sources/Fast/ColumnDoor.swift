@@ -23,9 +23,9 @@ enum ColumnHead {
         case fold
     }
 
-    /// Arc's distance from the green light's center to its sidebar door's
-    /// (measured 2026-10-21: 26.8).
-    static let fromGreen: CGFloat = 27
+    /// From the green light's center to the sidebar door's: Arc's 27
+    /// (measured 2026-10-21: 26.8) and 6 more of air.
+    static let fromGreen: CGFloat = 33
     /// The green light's center, from the column's edge: the lights start
     /// Lights.first in (SideBar's header) and run Lights.run, the last
     /// one's center a radius from its end.

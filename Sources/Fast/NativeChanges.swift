@@ -3,7 +3,7 @@ import CryptoKit
 
 /// JSON with a strict distinction between booleans and numbers. Only ordinary
 /// settings and operation metadata belong here, never credentials or page text.
-indirect enum NativeValue: Codable, Equatable {
+indirect enum NativeValue: Codable, Equatable, Sendable {
     case string(String), number(Double), bool(Bool), array([NativeValue]), object([String: NativeValue]), null
 
     init(from decoder: Decoder) throws {
@@ -63,7 +63,7 @@ struct NativeFailure: Error {
 /// one payload; a crash at the effect boundary is an unknown outcome, not a retry.
 @MainActor
 final class NativeChanges {
-    struct Receipt: Codable {
+    struct Receipt: Codable, Sendable {
         let id: String
         let session: String
         let request: String
@@ -82,21 +82,64 @@ final class NativeChanges {
     }
 
     let file: URL
-    private(set) var receipts: [Receipt]
+    /// Read from disk on first use, not when the first window registers.
+    private var loaded: [Receipt]?
+    private(set) var receipts: [Receipt] {
+        get { loaded ?? load() }
+        set { loaded = newValue }
+    }
     private var generations: [String: Int] = [:]
     private let epoch = UUID().uuidString
-    private let readable: Bool
+    private var isReadable = true
+    private var readable: Bool { _ = receipts; return isReadable }
+    /// The newest write asked for; an older one still queued is skipped.
+    private let latest = Latest()
+
+    /// Finished receipts are kept a week for retries (a task's request ids
+    /// are bound to it), outcomes still unknown a month; none from an earlier
+    /// launch can be undone (versions carry this launch's epoch). Past
+    /// `kept` the oldest finished ones go, never one still in flight.
+    static let kept = 1000
+    static let finishedFor: TimeInterval = 7 * 86_400
+    static let unknownFor: TimeInterval = 30 * 86_400
+    private static let inFlight: Set<String> = ["prepared", "running", "needs_user"]
+    private static let writer = DispatchQueue(label: "yab.native-changes", qos: .utility)
 
     init(file: URL) {
         self.file = file
-        let stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([Receipt].self, from: $0) }
-        readable = stored != nil || !FileManager.default.fileExists(atPath: file.path)
-        receipts = stored ?? []
-        for index in receipts.indices where ["prepared", "running", "needs_user"].contains(receipts[index].status) {
+    }
+
+    private func load() -> [Receipt] {
+        // Waits for this process's queued writes, so a reader sees the last one.
+        let file = file
+        let stored = Self.writer.sync { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([Receipt].self, from: $0) } }
+        isReadable = stored != nil || !FileManager.default.fileExists(atPath: file.path)
+        var receipts = stored ?? []
+        for index in receipts.indices where Self.inFlight.contains(receipts[index].status) {
             receipts[index].status = "unknown_outcome"
             receipts[index].result = .object(["status": .string("unknown_outcome"), "operationId": .string(receipts[index].id),
                                              "message": .string("Yab restarted during this operation. Read the current state before trying again.")])
         }
+        receipts = Self.pruned(receipts, now: Date())
+        loaded = receipts
+        return receipts
+    }
+
+    static func pruned(_ receipts: [Receipt], now: Date, room: Int = 0) -> [Receipt] {
+        var kept = receipts.filter { receipt in
+            if inFlight.contains(receipt.status) { return true }
+            let age = now.timeIntervalSince(receipt.at)
+            return age < (receipt.status == "unknown_outcome" ? unknownFor : finishedFor)
+        }
+        var excess = kept.count + room - Self.kept
+        if excess > 0 {
+            kept.removeAll { receipt in
+                guard excess > 0, !inFlight.contains(receipt.status) else { return false }
+                excess -= 1
+                return true
+            }
+        }
+        return kept
     }
 
     func changed(_ resource: String) { generations[resource, default: 0] += 1 }
@@ -114,7 +157,8 @@ final class NativeChanges {
     func prepare(session: String, request: String, fingerprint: String, action: String, target: String,
                  resource: String, before: NativeValue, window: String? = nil) throws -> Receipt {
         guard readable else { throw NativeFailure("journal_unavailable", "The operation journal is unreadable. It has been preserved; changes are paused") }
-        guard receipts.count < 2048 else { throw NativeFailure("journal_full", "The operation journal is full. Changes are paused to preserve retry history") }
+        if receipts.count >= Self.kept { receipts = Self.pruned(receipts, now: Date(), room: 1) }
+        guard receipts.count < Self.kept else { throw NativeFailure("journal_full", "The operation journal is full. Changes are paused to preserve retry history") }
         let receipt = Receipt(id: UUID().uuidString, session: session, request: request, fingerprint: fingerprint,
                               action: action, target: target, resource: resource, window: window, before: before, status: "prepared", at: Date())
         receipts.append(receipt)
@@ -132,7 +176,9 @@ final class NativeChanges {
         if let after { receipts[index].after = after }
         if let version { receipts[index].version = version }
         receipts[index].undone = undone
-        try save()
+        // Written before effects is `prepare`'s job; a result lost to a crash
+        // here reads back as an unknown outcome, so this one goes off main.
+        saveLater()
     }
 
     func receipt(_ id: String, session: String) -> Receipt? { receipts.last { $0.id == id && $0.session == session } }
@@ -142,11 +188,44 @@ final class NativeChanges {
             && receipt.version == version(receipt.resource, current)
     }
 
+    /// Write-ahead: returns once the journal is on disk.
     private func save() throws {
+        let snapshot = receipts, file = file
+        latest.value += 1
+        let mine = latest.value
+        let saved = Self.writer.sync { () -> Bool in
+            guard latest.value == mine else { return true }
+            return Self.write(snapshot, to: file)
+        }
+        guard saved else { throw NativeFailure("journal_unavailable", "Yab could not save this operation safely") }
+    }
+
+    private func saveLater() {
+        let snapshot = receipts, file = file, latest = latest
+        latest.value += 1
+        let mine = latest.value
+        Self.writer.async {
+            guard latest.value == mine else { return }
+            _ = Self.write(snapshot, to: file)
+        }
+    }
+
+    private nonisolated static func write(_ receipts: [Receipt], to file: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(receipts).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        } catch { throw NativeFailure("journal_unavailable", "Yab could not save this operation safely") }
+            return true
+        } catch { return false }
+    }
+
+    /// Lock-guarded counter shared with the writer queue.
+    private final class Latest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = 0
+        var value: Int {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
     }
 }

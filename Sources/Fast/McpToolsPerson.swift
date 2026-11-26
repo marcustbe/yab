@@ -143,7 +143,8 @@ extension Mcp {
                 got = patient(request)
             }
             return done(got) {
-                usleep(500_000)
+                // Until the form has gone still, not a fixed half second.
+                _ = ask(["do": "settle", "id": id ?? "", "seconds": 5, "followup": true])
                 return allowed(got, text((got["said"] as? String ?? "Filled.") + "\n\n" + page(ask(["do": "snapshot", "id": id ?? "", "interactive": true]), tab: id)))
             }
         },

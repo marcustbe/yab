@@ -49,6 +49,11 @@
   // ";" at a word's start, a few word characters after it, up to the caret.
   var trigger = /(^|[\s ]);([\p{L}\p{N}_-]{0,40})$/u;
   var wordAfter = /^[\p{L}\p{N}_-]/u;
+  // Only the end of a long text can hold it: 90 code units is more than
+  // its longest match (82), so its "^" never matches at the cut.
+  function triggered(before) {
+    return trigger.exec(before.length > 90 ? before.slice(-90) : before);
+  }
 
   // What is before the caret in the box, and how to put words over it.
   function reading(box) {
@@ -114,7 +119,7 @@
   function look() {
     var box = wordsBox(inside(document.activeElement));
     var read = box && reading(box);
-    var found = read && trigger.exec(read.before);
+    var found = read && triggered(read.before);
     if (!found || (read.after && wordAfter.test(read.after))) {
       if (shown) { shown = false; post({ kind: 'snippet', on: false }); }
       return;
@@ -145,7 +150,7 @@
     if (!box) return false;
     if (document.activeElement !== box && box.focus) box.focus();
     var read = reading(box);
-    var found = read && trigger.exec(read.before);
+    var found = read && triggered(read.before);
     var length = found ? found[0].length - found[1].length : 0;
     if (read && read.field) {
       var start = read.at - length;

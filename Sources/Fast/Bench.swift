@@ -75,7 +75,7 @@ final class Bench {
     nonisolated static let unattended: Set<String> = [
         "agent-attach", "agent-caps", "agents", "agent-run", "agent-wait", "agent-stop", "agent-steer", "agent-queue",
         "agent-reply", "agent-browse", "agent-memory-read", "agent-memory-search", "agent-routines", "agent-routine-add",
-        "agent-routine-remove", "agent-routine-run", "app-status", "app-quit", "app-serve", "app-import",
+        "agent-routine-remove", "agent-routine-run", "app-status", "app-quit", "app-serve", "app-import", "app-bring",
     ]
     /// What a caller that isn't Yab may ask: whether one is running, and which.
     nonisolated static let anyone: Set<String> = ["app-status"]
@@ -539,7 +539,7 @@ final class Bench {
         let polls = ["wait", "handoff-wait", "agent-wait", "import", "settle", "mail-time"].contains(request["do"] as? String ?? "")
         let fixture = request["do"] as? String == "box" && request["act"] as? String == "prepare"
         // Bringing another browser in waits on a person's yes and macOS's key.
-        let bringing = request["do"] as? String == "app-import" && request["check"] as? Bool != true
+        let bringing = (request["do"] as? String == "app-import" && request["check"] as? Bool != true) || request["do"] as? String == "app-bring"
         let osa = request["do"] as? String == "applescript"
         // A jar of tens of thousands poured the old way, on a busy Mac.
         let pour = request["do"] as? String == "cookie-pour"
@@ -2077,6 +2077,44 @@ final class Bench {
             guard Store.testing else { answer(["error": "test session required"]); return }
             answer(privateFolderCheck(request, browser: browser))
 
+        case "yap":
+            // Yap's checks in a hidden test world, whose window has no
+            // display link for `pace`: one act at once, answered at once.
+            guard Store.testing else { answer(["error": "yap only works on a test run"]); return }
+            switch request["act"] as? String ?? "" {
+            case "edit": browser.edit()
+            case "newtab": browser.newTab()
+            case "type": browser.typed = request["text"] as? String ?? ""
+            case "submit": browser.submit()
+            case "dismiss": browser.dismiss()
+            case "walk": for _ in 0..<(request["n"] as? Int ?? 1) { browser.walk(request["up"] as? Bool == true ? -1 : 1) }
+            case "copy": browser.copyAddress()
+            case "column": browser.toggleColumn()
+            case "chat": browser.toggleChat()
+            case "sides": browser.toggleSidebar()
+            case "close": if let tab = browser.active { browser.close(tab) }
+            case "rows":
+                // The sidebar's rows scrolled by `by` points.
+                guard let content = Links.window?.contentView else { answer(["error": "no window"]); return }
+                func pages(_ view: NSView) -> [ColumnPage] { ((view as? ColumnPage).map { [$0] } ?? []) + view.subviews.flatMap(pages) }
+                let moved = pages(content.superview ?? content).map { Double($0.scrollHeldRows(by: CGFloat(request["by"] as? Double ?? 40))) }
+                answer(["moved": moved]); return
+            default: answer(["error": "yap act: edit newtab type submit dismiss walk copy column chat sides close rows"]); return
+            }
+            answer(["ok": true, "active": browser.active.map { String($0.id.uuidString.prefix(8)).lowercased() } ?? "",
+                    "tabs": browser.tabs.map { String($0.id.uuidString.prefix(8)).lowercased() }])
+
+        case "point-row":
+            // A test run's pointer over the column, from the window's
+            // top-left (`at`), or gone (no `at`); `cross`: on that tab's
+            // cross. A window behind the desktop hears no mouse.
+            guard Store.testing, let window = Links.window, let content = window.contentView else { answer(["error": "point-row needs a test run"]); return }
+            TabEnd.benchCross = (request["cross"] as? String).flatMap(UUID.init(uuidString:))
+            let at = (request["at"] as? [Double]).flatMap { $0.count == 2 ? NSPoint(x: $0[0], y: content.bounds.height - $0[1]) : nil }
+            func pages(_ view: NSView) -> [ColumnPage] { ((view as? ColumnPage).map { [$0] } ?? []) + view.subviews.flatMap(pages) }
+            let found = pages(content.superview ?? content)
+            found.forEach { $0.benchPoint(at) }
+            answer(["ok": true, "pages": found.count])
         case "rowframes":
             // Where each tab's row of the space on screen is drawn, in the
             // window from its top-left, as `drag` takes points.
@@ -4326,6 +4364,16 @@ final class Bench {
                 let pages = await FeedbackDiagnostics.pages()
                 answer(pages.front.merging(["behind": pages.behind]) { first, _ in first })
             }
+        case "winfilm":
+            // The window filmed from its own pixels (BenchWinFilm), a test
+            // world only: `seconds`, `path`, `rect` [x, y, w, h] points.
+            guard Store.testing, let window = Links.window, let path = request["path"] as? String else {
+                answer(["error": "winfilm needs a test run, a window and a path"]); return
+            }
+            let rect = (request["rect"] as? [Double]).flatMap { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil }
+            BenchWinFilm.film(window, seconds: request["seconds"] as? Double ?? 1, rect: rect, path: path, answer: answer)
+            return
+
         case "winshot":
             // The window's own chrome, drawn from its layers, the lights,
             // the column, the strip, for a look at the frame around the
@@ -7376,6 +7424,50 @@ final class Bench {
             let spots = Bench.spots.merging(DoorList.shared.benchRows()) { $1 }.merging(DoorHold.shared.benchDoors()) { $1 }
             answer(["spots": spots.mapValues { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }])
 
+        case "windowkey":
+            // Keys pressed into the window whatever has its focus, with no
+            // tab needed: the empty window, its last tab closed (⇧⌘T there).
+            guard Store.testing else { answer(["error": "windowkey only works on a --test run"]); return }
+            guard let (flags, name, typed) = Bench.chord(request["keys"] as? String ?? "") else { answer(["error": "bad keys"]); return }
+            let window = BrowserWindows.shared.window(for: browser) ?? Links.window
+            Bench.send(flags, name, typed, to: window, native: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                answer(["tabs": browser.tabs.count, "ghosts": browser.ghosts.count,
+                        "responder": window?.firstResponder.map { String(describing: type(of: $0)) } ?? "",
+                        "field": browser.fieldShowing])
+            }
+
+        case "keylookup":
+            // What ⇧⌘T (or `keys`) reads as: a command, an action, a quick action.
+            guard let (flags, name, typed) = Bench.chord(request["keys"] as? String ?? "cmd+shift+t"),
+                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                               windowNumber: 0, context: nil, characters: typed ?? name,
+                                               charactersIgnoringModifiers: name, isARepeat: false,
+                                               keyCode: Bench.keyCode(for: Character(name)))
+            else { answer(["error": "bad keys"]); return }
+            let command = Keymap.shared.command(for: event)
+            answer(["command": command.map { "\($0)" } ?? "",
+                    "available": command.map { CommandHotkeys.available($0, in: browser) != nil } ?? false,
+                    "action": Keymap.shared.action(for: event).map { "\($0.action)" } ?? "",
+                    "quick": Hotkey.first(event, { QuickActions.shared.action(for: $0) }).map { "\($0.1)" } ?? ""])
+
+        case "ghosts":
+            // Recently Closed as ⇧⌘T sees it; `reopen` brings the last back.
+            let before = browser.ghosts.count
+            if request["reopen"] as? Bool == true { browser.reopen() }
+            answer(["before": before, "after": browser.ghosts.count, "tabs": browser.tabs.count,
+                    "reopensWindow": browser.reopensWindow, "urls": browser.ghosts.map(\.url.absoluteString)])
+
+        case "pagefit":
+            // The page in front against the stage it lies in, window points:
+            // a page left short of its stage after quick ⌘S/⌘E shows here.
+            func box(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map { Double($0.rounded()) } }
+            guard let page = browser.active?.builtPage, let stage = page.superview else { answer(["error": "no page"]); return }
+            answer(["page": box(page.convert(page.bounds, to: nil)), "stage": box(stage.convert(stage.bounds, to: nil)),
+                    "short": Double(stage.bounds.width - page.frame.width), "off": Double(page.frame.minX),
+                    "sideShown": Double(browser.sideShown), "chatOpen": browser.chatOpen, "folding": browser.folding,
+                    "chatMoving": browser.chatMoving, "reshaping": browser.reshaping])
+
         case "frames":
             // Where each tab and each tab's mark is, in the window's points
             // from its top left, as they were last laid out: for checking a
@@ -8221,6 +8313,71 @@ final class Bench {
                 "stripPeek": browser.stripPeek, "full": browser.fullScreen,
                 "accessories": window.titlebarAccessoryViewControllers.map { rect($0.view) },
             ])
+
+        case "slidemeasure":
+            // ⌘S (`column`) or the chat column (`chat`) toggled as its key
+            // does; answers the page's drawn left and right edges (window
+            // points, from its layer's presentation) each frame for
+            // `seconds`, and the column's edge, on a --test run.
+            guard Store.testing else { answer(["error": "slidemeasure only works on a --test run"]); return }
+            let chat = request["what"] as? String == "chat"
+            let seconds = request["seconds"] as? Double ?? 0.8
+            if chat { browser.toggleChat() } else { browser.toggleColumn() }
+            let start = CACurrentMediaTime()
+            var frames: [[Double]] = []
+            Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    if let page = browser.active?.builtPage, let superview = page.superview {
+                        let shown = page.layer?.presentation()?.frame ?? page.frame
+                        let r = superview.convert(shown, to: nil)
+                        frames.append([((CACurrentMediaTime() - start) * 1000).rounded(), Double(r.minX.rounded()), Double(r.maxX.rounded()), Double(browser.sideShown)])
+                    }
+                    if CACurrentMediaTime() - start >= seconds {
+                        timer.invalidate()
+                        answer(["frames": frames])
+                    }
+                }
+            }
+            return
+
+        case "sidesweep":
+            // A hand on the column's edge, without one: its width from
+            // `from` to `to` over `seconds`, a step a frame, as the edge's
+            // drag writes it; answers how far the page's left edge stood
+            // from the column's at each step (points), on a --test run.
+            guard Store.testing else { answer(["error": "sidesweep only works on a --test run"]); return }
+            let from = request["from"] as? Double ?? 240, to = request["to"] as? Double ?? 360
+            let seconds = request["seconds"] as? Double ?? 1
+            browser.prefs.sideWidth = CGFloat(from)
+            browser.beginSideSize()
+            let start = CACurrentMediaTime()
+            var gaps: [Double] = [], trail: [Double] = []
+            Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    let t = min(1, (CACurrentMediaTime() - start) / seconds)
+                    if let page = browser.active?.builtPage, page.window != nil {
+                        let x = page.convert(page.bounds, to: nil).minX
+                        gaps.append(Double(abs(x - browser.sideShown)))
+                        // How far the drawn page trails its view's width.
+                        if let chromium = page as? ChromiumPage,
+                           let drawn = chromium.surfaceState["resizeCommitted"] as? [CGFloat], drawn.count == 2 {
+                            trail.append(Double(abs(drawn[0] - chromium.bounds.width)))
+                        }
+                    }
+                    if t >= 1 {
+                        timer.invalidate()
+                        browser.endSideSize()
+                        let sorted = gaps.sorted()
+                        answer(["steps": gaps.count, "mean": gaps.reduce(0, +) / Double(max(1, gaps.count)),
+                                "p90": sorted.isEmpty ? 0 : sorted[Int(Double(sorted.count - 1) * 0.9)], "max": sorted.last ?? 0,
+                                "trailMean": trail.reduce(0, +) / Double(max(1, trail.count)), "trailMax": trail.max() ?? 0,
+                                "trailStale": Double(trail.filter { $0 > 0.5 }.count) / Double(max(1, trail.count))])
+                        return
+                    }
+                    browser.prefs.sideWidth = CGFloat(from + (to - from) * t)
+                }
+            }
+            return
 
         case "edge":
             // The pointer, as Brim sees it, put somewhere against the window
@@ -9225,7 +9382,7 @@ final class Bench {
     private func extensionCommand(_ verb: String, _ request: [String: Any], browser: Browser, _ answer: @escaping ([String: Any]) -> Void) {
         // The space on screen's sign-in's (ExtensionSignIns).
         let extensions = Extensions.of(browser)
-        let skip = Store.testing && (request["yes"] as? Bool ?? false)
+        let skip = (Store.testing || Store.development) && (request["yes"] as? Bool ?? false)
         switch verb {
         case "extensions":
             let hung = ExtensionPopup.shared.frames

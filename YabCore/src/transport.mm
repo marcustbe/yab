@@ -58,12 +58,18 @@ void Transport::PollSoon() {
 // Replies and events leave at once. A full socket keeps the rest for its write
 // callback; a broken one is left to the read side, which drops it on EOF.
 void Transport::Flush() {
-  while (peer_ >= 0 && output_.length) {
-    ssize_t n = write(peer_, output_.bytes, MIN(output_.length, 256 * 1024));
+  // What was written leaves the buffer once per flush, not after each write:
+  // a 4 MB reply moved the rest down 16 times over.
+  NSUInteger sent = 0;
+  bool full = false;
+  while (peer_ >= 0 && sent < output_.length) {
+    ssize_t n = write(peer_, (const uint8_t*)output_.bytes + sent, MIN(output_.length - sent, 256 * 1024));
     if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) { if (peerWatch_) CFFileDescriptorEnableCallBacks(peerWatch_, kCFFileDescriptorWriteCallBack); return; }
-    [output_ replaceBytesInRange:NSMakeRange(0, n) withBytes:nullptr length:0];
+    if (n <= 0) { full = true; break; }
+    sent += n;
   }
+  if (sent) [output_ replaceBytesInRange:NSMakeRange(0, sent) withBytes:nullptr length:0];
+  if (full) { if (peerWatch_) CFFileDescriptorEnableCallBacks(peerWatch_, kCFFileDescriptorWriteCallBack); return; }
   // A drained buffer gives back the room its busiest moment took.
   if (peer_ >= 0 && !output_.length && outputHigh_ > 1024 * 1024) { output_ = [NSMutableData new]; outputHigh_ = 0; }
 }

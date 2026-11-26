@@ -2159,7 +2159,9 @@ enum ActionIcons {
     /// once an icon, from its pixels at 8 by 8, weighing each by how opaque.
     static func inky(_ image: NSImage) -> Bool {
         let key = ObjectIdentifier(image)
-        if let hit = dark[key] { return hit }
+        // The image itself is checked, not only its address: a freed icon's
+        // address can come back as another icon's.
+        if let hit = dark[key], hit.source === image { return hit.answer }
         var answer = false
         if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             let side = 8
@@ -2178,11 +2180,20 @@ enum ActionIcons {
                 answer = weight > 0 && light / weight < 0.25
             }
         }
-        dark[key] = answer
+        if dark.count >= 256 {
+            dark = dark.filter { $0.value.source != nil }
+            if dark.count >= 256 { dark.removeAll() }
+        }
+        dark[key] = Inked(source: image, answer: answer)
         return answer
     }
 
-    private static var dark: [ObjectIdentifier: Bool] = [:]
+    private struct Inked {
+        weak var source: NSImage?
+        let answer: Bool
+    }
+
+    private static var dark: [ObjectIdentifier: Inked] = [:]
 
     /// A site's own icon, if it has been fetched.
     static func site(_ url: URL?) -> NSImage? {

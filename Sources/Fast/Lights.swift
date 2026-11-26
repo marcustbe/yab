@@ -32,9 +32,10 @@ struct Lights: NSViewRepresentable {
     /// From the leading edge to the close button's center.
     static let lead: CGFloat = 7
     /// From the window's edge to the close button's center wherever the
-    /// window's own lights stand, strip or column: Arc's 20 (measured
-    /// against Arc on 2026-10-21, its 19.7).
-    static let first: CGFloat = 20
+    /// window's own lights stand, strip or column: as far as the center
+    /// is from the window's top in the column's 52 band, so the corner's
+    /// two insets match (was Arc's 20).
+    static let first: CGFloat = 26
     /// Three buttons and the two gaps between them, on the widest spacing any
     /// macOS has used.
     static let run: CGFloat = 60
@@ -859,8 +860,30 @@ final class Brim {
     private static var kept: [ObjectIdentifier: Brim] = [:]
 
     static func keep(_ window: NSWindow, for browser: Browser) {
-        guard kept[ObjectIdentifier(window)] == nil else { return }
+        // Windows gone since are let go first: a new window can be given
+        // the address of a freed one, and found its entry taken by a Brim
+        // with no window, so it got none of its own (no edge, no full screen).
+        for (id, brim) in kept where brim.window == nil {
+            brim.release()
+            kept[id] = nil
+        }
+        if let held = kept[ObjectIdentifier(window)], held.window === window { return }
         kept[ObjectIdentifier(window)] = Brim(window, browser: browser)
+    }
+
+    /// Everything it listens to let go, for a window that has gone.
+    private func release() {
+        stopWatching()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        keeping = []
+    }
+
+    /// Looks taken again for a while, by the clock: each look says whether
+    /// the next one needs the clock too (`moved`).
+    private func wake() {
+        guard watching else { return }
+        startTicks()
     }
 
     /// The window is in macOS's move into full screen or out of it, from
@@ -896,6 +919,13 @@ final class Brim {
     private weak var window: NSWindow?
     private weak var browser: Browser?
     private var ticking: Timer?
+    /// The pointer is watched: its moves heard, and looked at by the clock
+    /// while that is needed (`ticking`).
+    private var watching = false
+    /// The window closed: it watches nothing until it is shown again (the
+    /// first window is, after its close).
+    private var closed = false
+    private var observers: [NSObjectProtocol] = []
     private var letting: DispatchWorkItem?
     /// The pointer has been over the column since it came out. Until it has,
     /// the column stays out.
@@ -941,16 +971,16 @@ final class Brim {
     /// Where the bench says the pointer is, in screen space, in place of
     /// the real one: a probe drives the edge without taking the Mac's
     /// pointer (Bench, "edge").
-    static var benchPointer: NSPoint?
+    static var benchPointer: NSPoint? { didSet { kept.values.forEach { $0.wake() } } }
     /// Whether the page shows its pointing hand under the bench's pointer:
     /// the real cursor is wherever the Mac's pointer is.
-    static var benchHand = false
+    static var benchHand = false { didSet { kept.values.forEach { $0.wake() } } }
     /// The window taken as the one in front, as a hand at its edge has it,
     /// on a Mac where something else keeps taking the focus from a probe.
-    static var benchFront = false
+    static var benchFront = false { didSet { kept.values.forEach { $0.wake() } } }
     /// A menu taken as open, as a tab's is while it is up: the bench can't
     /// open a real one and go on asking while it tracks.
-    static var benchMenu = false
+    static var benchMenu = false { didSet { kept.values.forEach { $0.wake() } } }
 
     /// A press where the bench's pointer is, as a click there would be.
     static func benchPress(in window: NSWindow) {
@@ -975,36 +1005,63 @@ final class Brim {
             .store(in: &keeping)
         // Menus are heard as they open and close, on the spot: while one is
         // open the main queue is the menu's.
-        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] _ in
+        observers.append(center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] _ in
             AppKitMainThread.sync { self?.menuOpen = true }
-        }
-        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] _ in
-            AppKitMainThread.sync { self?.menuOpen = false }
-        }
-        center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+        })
+        observers.append(center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] _ in
+            AppKitMainThread.sync { self?.menuOpen = false; self?.wake() }
+        })
+        observers.append(center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
             AppKitMainThread.sync { self?.entering() }
-        }
-        center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+        })
+        observers.append(center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
             AppKitMainThread.sync { self?.settled() }
-        }
-        center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+        })
+        observers.append(center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
             AppKitMainThread.sync { self?.leaving() }
-        }
-        center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+        })
+        observers.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
             AppKitMainThread.sync { self?.settled() }
+        })
+        // Closed, nothing is watched: its clock and monitors went on for
+        // the rest of the run. The first window is shown again after its
+        // close, and watches again once it is in front.
+        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            AppKitMainThread.sync {
+                guard let self else { return }
+                self.closed = true
+                self.stopWatching()
+            }
+        })
+        observers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            AppKitMainThread.sync {
+                guard let self, self.closed, let window = self.window else { return }
+                self.closed = false
+                if window.styleMask.contains(.fullScreen) { self.entering(); self.settled() } else { self.rewatch() }
+            }
+        })
+        // Another window or app came in front with no move of the pointer:
+        // a look by the clock lets go what this window had out.
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didResignMainNotification] {
+            observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                AppKitMainThread.sync { self?.wake() }
+            })
         }
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            AppKitMainThread.sync { self?.wake() }
+        })
         // macOS gives the window its new size inside the move, where the
         // picture at that size is taken, and SwiftUI would lay the window
         // out at its next turn, after it: the page was given its size too
         // late to hold the picture back, and the move showed it at the old.
         // Laid out on the spot, the page has its size while macOS waits.
         // Posted synchronously, so `queue: nil`.
-        center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: nil) { [weak self] note in
+        observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: nil) { [weak self] note in
             AppKitMainThread.sync {
                 guard let self, self.moving, let window = note.object as? NSWindow else { return }
                 window.contentView?.layoutSubtreeIfNeeded()
             }
-        }
+        })
         if window.styleMask.contains(.fullScreen) { entering(); settled() }
     }
 
@@ -1014,6 +1071,7 @@ final class Brim {
     /// every frame of it, and WebKit laid the page out again each time, the
     /// whole transition stuttered and froze.
     private func entering() {
+        guard !closed else { return }
         moving = true
         flip(to: true)
         light()
@@ -1030,7 +1088,7 @@ final class Brim {
 
     /// Watching, or not, for the state the window is in now.
     private func rewatch() {
-        guard let browser else { return }
+        guard let browser, !closed else { return }
         // The strip out over the page goes with the strip put away, whatever
         // else is watched: the tabs down the side for Mail, with the
         // column put away, left it out, and it came back over the page
@@ -1043,6 +1101,7 @@ final class Brim {
         guard !browser.fullScreen else { return }
         if browser.prefs.sidebar && (browser.prefs.sideShut || browser.prefs.sideFlank == .right) || browser.stripAway {
             watch()
+            wake()
         } else {
             stopWatching()
             if browser.headOut || browser.headShown { browser.moveHead(out: false) }
@@ -1086,25 +1145,23 @@ final class Brim {
     /// column already out stay there. Only in full screen, or while
     /// the column is put away.
     private func watch() {
-        guard ticking == nil else { return }
-        // Thirty a second: all it has to catch is the pointer reaching an
-        // edge, and a thirtieth of a second is quicker than a hand gets there.
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            AppKitMainThread.sync { self?.moved() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        ticking = timer
-        // And every move is a look too, over the window and past its edge,
-        // so the edge's rest starts, and the card's going, when the pointer
-        // gets there, not up to a thirtieth of a second later. The ticks
-        // stay for a pointer standing still, which sends nothing, and for
-        // the menu bar, which sends the app nothing either.
+        guard !watching else { return }
+        watching = true
+        startTicks()
+        // Every move is a look, over the window and past its edge, so the
+        // edge's rest starts, and the card's going, when the pointer gets
+        // there. A rest is looked at again when it is long enough (restLook,
+        // stripLook). The clock looks only where nothing is sent: the menu
+        // bar sends the app nothing, nor does a button let go with the
+        // pointer still (`needsTicks`).
+        let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                            .leftMouseUp, .rightMouseUp, .otherMouseUp]
         moves = [
-            NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+            NSEvent.addLocalMonitorForEvents(matching: kinds) { [weak self] event in
                 AppKitMainThread.sync { self?.moved() }
                 return event
             },
-            NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+            NSEvent.addGlobalMonitorForEvents(matching: kinds) { [weak self] _ in
                 AppKitMainThread.sync { self?.moved() }
             },
         ].compactMap { $0 }
@@ -1120,7 +1177,21 @@ final class Brim {
         }
     }
 
+    /// Thirty a second while the clock looks: all it has to catch is the
+    /// pointer reaching an edge, and a thirtieth of a second is quicker
+    /// than a hand gets there.
+    private func startTicks() {
+        guard watching, ticking == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            AppKitMainThread.sync { self?.moved() }
+        }
+        timer.tolerance = 1.0 / 120
+        RunLoop.main.add(timer, forMode: .common)
+        ticking = timer
+    }
+
     private func stopWatching() {
+        watching = false
         ticking?.invalidate()
         ticking = nil
         letting?.cancel()
@@ -1217,8 +1288,9 @@ final class Brim {
         // nothing.
         let last = lastPointer
         lastPointer = nil
-        guard let window, let browser, browser.active?.immersed != true else { cancelRest(); return }
         let pointer = Brim.benchPointer ?? NSEvent.mouseLocation
+        defer { pace(pointer) }
+        guard let window, let browser, browser.active?.immersed != true else { cancelRest(); return }
         // A window behind another app's has the pointer too while the
         // pointer is over it: its column comes out at its edge with no
         // click to bring the window forward first (#786). With the pointer
@@ -1477,6 +1549,40 @@ final class Brim {
             }
         } else {
             cancelRest()
+        }
+    }
+
+    /// Whether the next look needs the clock: where the pointer sends
+    /// nothing. Up at the top of its screen, where the menu bar is, the
+    /// title bar full screen brings under it and the band above a window
+    /// on the way to it; with a button held, let go where it stands; the
+    /// band (HeadBand) waiting out its rest or its grace; in full screen
+    /// with the menu bar down or AppKit's strip out, which goes on its own;
+    /// and for the bench, whose pointer moves nothing. Otherwise the moves
+    /// are the looks, and a window watching costs nothing at rest.
+    private func needsTicks(_ pointer: NSPoint) -> Bool {
+        guard let window, let browser else { return false }
+        if Brim.benchPointer != nil { return true }
+        // The band's waits count only from a look that went through to it.
+        if lastPointer != nil, browser.headBand, seamSince != nil || bandLeft != nil { return true }
+        if browser.fullScreen, browser.menuOut || browser.stripPeek { return true }
+        let out = browser.sidePeek || browser.stripPeek || browser.headOut
+        guard out || window.isKeyWindow || window.isMainWindow else { return false }
+        if NSEvent.pressedMouseButtons != 0 { return true }
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) else { return out }
+        return screen.frame.maxY - pointer.y <= Self.topTicks
+    }
+
+    /// How far down from a screen's top the clock looks: the menu bar, the
+    /// title bar under it in full screen and a little more.
+    private static let topTicks: CGFloat = 90
+
+    private func pace(_ pointer: NSPoint) {
+        if needsTicks(pointer) {
+            startTicks()
+        } else {
+            ticking?.invalidate()
+            ticking = nil
         }
     }
 

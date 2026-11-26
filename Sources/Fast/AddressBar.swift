@@ -168,14 +168,7 @@ struct AddressBar: View {
                         .opacity(quiet ? 0 : 1)
                         .allowsHitTesting(!quiet)
                 }
-                // Capture part of the page (Capture.swift): a half's own,
-                // that half brought to the front first.
-                if !tab.isBlank {
-                    Door(icon: "camera", help: "Capture", shortcut: "Capture…") { browser.focus(tab); browser.capture.start() }
-                        .bandControl()
-                        .opacity(quiet ? 0 : 1)
-                        .allowsHitTesting(!quiet)
-                }
+                // No Capture door in Yap (Marcus asked for the feature gone from the page's controls).
                 if takes, strip {
                     if doors { UpdateButton(browser: browser, place: .strip).bandControl() }
                     // Under the pointer in the half behind, as the camera

@@ -49,14 +49,20 @@ static void ScriptRun(std::string tab, NSString* session, std::shared_ptr<Script
 static NSString* ScriptRelayName(NSString* world) {
   return [NSString stringWithFormat:@"yabScriptRelay_%zx", std::hash<std::string>{}(Key(world))];
 }
-static NSString* ScriptBridge(NSArray* names, NSString* world) {
+static NSString* ScriptBridge(NSArray* names, NSString* world, NSArray* quiet) {
   return [NSString stringWithFormat:@R"JS((()=>{
     const pending=new Map(); let serial=0;
     const prefix=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
     const send=globalThis[%@];
     Object.defineProperty(globalThis,'yabScriptRelay',{value:send,configurable:true});
     const handlers=Object.create(null);
+    const quiet=new Set(%@);
     for(const name of %@) handlers[name]={postMessage(body){
+      // Nothing answers it, as a WebKit handler without a reply: resolved now.
+      if(quiet.has(name)){
+        try {send(JSON.stringify({id:prefix+':'+String(++serial),name,body,quiet:true}));} catch(error){return Promise.reject(error)}
+        return Promise.resolve();
+      }
       if(pending.size>=128) return Promise.reject(new Error('Too many relay requests'));
       const id=prefix+':'+String(++serial);
       return new Promise((resolve,reject)=>{
@@ -73,7 +79,7 @@ static NSString* ScriptBridge(NSArray* names, NSString* world) {
     },configurable:true});
     Object.defineProperty(globalThis,'webkit',{value:{messageHandlers:handlers},configurable:true});
   })();
-  )JS", JSON(ScriptRelayName(world)), JSON(names)];
+  )JS", JSON(ScriptRelayName(world)), JSON(quiet ?: @[]), JSON(names)];
 }
 // `fresh`: worlds this install binds for the first time; their bridges also
 // run in the documents already up, so a script run there now can reach Yab.
@@ -91,7 +97,7 @@ static void ScriptSetup(Tab& tab, NSString* session, bool immediately, Completio
     NSArray* names = tab.scripts.relays[world];
     if (!names.count) continue;
     commands->push_back({@"Runtime.addBinding", @{@"name": ScriptRelayName(world), @"executionContextName": world}});
-    NSMutableDictionary* bridge = [@{@"source": ScriptBridge(names, world), @"worldName": world} mutableCopy];
+    NSMutableDictionary* bridge = [@{@"source": ScriptBridge(names, world, tab.scripts.quiet[world]), @"worldName": world} mutableCopy];
     if (immediately || [fresh containsObject:world]) bridge[@"runImmediately"] = @YES;
     commands->push_back({@"Page.addScriptToEvaluateOnNewDocument", bridge});
   }
@@ -313,10 +319,12 @@ static void ScriptEvent(Tab& tab, NSString* method, NSDictionary* params, NSStri
     if (![value isKindOfClass:NSDictionary.class]) return;
     NSArray* allowed = tab.scripts.relays[context->world];
     if (![allowed containsObject:S(value, @"name")] || !S(value, @"id").length) return;
+    // Already resolved in the page: the app need not answer it.
+    bool answered = [value[@"quiet"] isEqual:@YES] && [tab.scripts.quiet[context->world] containsObject:S(value, @"name")];
     // Frame metadata comes only from CDP. The page cannot supply its origin.
     Event(@"script.relay", &tab, @{@"world": context->world, @"name": S(value, @"name"),
       @"request": S(value, @"id"), @"value": value[@"body"] ?: NSNull.null,
-      @"frame": ScriptFrame(tab, *context)});
+      @"frame": ScriptFrame(tab, *context), @"answered": @(answered)});
   }
 }
 // A tab CEF made with no URL has no DevTools agent until its first
@@ -340,12 +348,23 @@ static void ScriptWithAgent(std::string id, Completion ready, double deadline = 
     }
   }
   if (Running() > deadline) { ready(nil, @"DevTools did not attach"); return; }
-  // Every 5 ms while an agent is due, then every 50: eighty tabs waiting on
-  // renderers no longer wake the main thread 16,000 times a second.
-  int64_t every = Running() - asked < 1 ? 5 : 50;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, every * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+  // Woken when the agent attaches (AgentAttached); the slow look is only for
+  // a tab that closes or a deadline that passes meanwhile.
+  auto once = std::make_shared<bool>(false);
+  auto again = [id, ready, deadline, asked, once] {
+    if (*once) return;
+    *once = true;
     ScriptWithAgent(id, ready, deadline, asked);
-  });
+  };
+  tab.scripts.agentWaiters.push_back(again);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ again(); });
+}
+// The agent's domains came up (or failed to): what waited for them looks again.
+static void AgentAttached(Tab& tab) {
+  auto waiters = std::move(tab.scripts.agentWaiters);
+  tab.scripts.agentWaiters.clear();
+  if (waiters.empty()) return;
+  dispatch_async(dispatch_get_main_queue(), ^{ for (auto& again : waiters) again(); });
 }
 // A tab's scripts are nearly all every tab's, and each arrives as its own copy
 // of a megabyte: one copy of each text, however many tabs keep it.
@@ -516,6 +535,13 @@ static bool ScriptRequest(Tab& tab, NSString* method, NSDictionary* params, NSSt
     }
     if (![relays isKindOfClass:NSDictionary.class]) { Reply(request, nil, @"Invalid scripts or relays"); return true; }
     if (NSString* invalid = ScriptsInvalid(scripts)) { Reply(request, nil, invalid); return true; }
+    id quiet = params[@"quiet"] ?: @{};
+    if (![quiet isKindOfClass:NSDictionary.class]) { Reply(request, nil, @"Invalid quiet relays"); return true; }
+    for (NSString* world in quiet) {
+      id names = quiet[world];
+      if (![relays[world] isKindOfClass:NSArray.class] || ![names isKindOfClass:NSArray.class]) { Reply(request, nil, @"Invalid quiet relays"); return true; }
+      for (id name in names) if (![relays[world] containsObject:name]) { Reply(request, nil, @"Invalid quiet relays"); return true; }
+    }
     for (NSString* world in relays) {
       id names = relays[world];
       if (!world.length || world.length > 128 || [world hasPrefix:@"__yab"] || ![names isKindOfClass:NSArray.class] || [names count] > 64) {
@@ -531,7 +557,7 @@ static bool ScriptRequest(Tab& tab, NSString* method, NSDictionary* params, NSSt
     NSMutableSet* fresh = [NSMutableSet set];
     if (tab.scripts.relays.count)
       for (NSString* world in relays) if (!tab.scripts.relays[world]) [fresh addObject:world];
-    tab.scripts.definitions = ScriptsShared(scripts); tab.scripts.relays = relays;
+    tab.scripts.definitions = ScriptsShared(scripts); tab.scripts.relays = relays; tab.scripts.quiet = quiet;
     if (!tab.domainsReady) { Reply(request); return true; }
     if (noRenderer) {
       std::vector<std::string> sessions(tab.scripts.sessions.begin(), tab.scripts.sessions.end());
@@ -624,7 +650,7 @@ static bool ScriptRequest(Tab& tab, NSString* method, NSDictionary* params, NSSt
         auto current = tabs.find(id);
         NSArray* names = current == tabs.end() ? nil : current->second.scripts.relays[world];
         if (!names.count) { run(created); return; }
-        NSString* once = [NSString stringWithFormat:@"if(!globalThis.__yabScriptReply){%@}", ScriptBridge(names, world)];
+        NSString* once = [NSString stringWithFormat:@"if(!globalThis.__yabScriptReply){%@}", ScriptBridge(names, world, current->second.scripts.quiet[world])];
         CDP(current->second, @"Runtime.evaluate", @{@"expression": once, @"contextId": @(created)},
           [run, created](NSDictionary*, NSString*) { run(created); }, context.session);
       }, context.session);

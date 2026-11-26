@@ -149,9 +149,19 @@ struct SideFoot: View {
                 corner
             }
         }
-        .padding(.horizontal, SideBar.margin)
-        .padding(.bottom, SideBar.margin)
+        // The foot's glyphs a size up from a row's 11: at 11 the downloads
+        // and the plus read too small under the rows.
+        .environment(\.doorSize, Door.Size(side: SideFoot.door, glyph: SideFoot.glyph))
+        // The larger squares grow out past the margin, the glyphs where they were.
+        .padding(.horizontal, SideBar.margin - (SideFoot.door - Door.side) / 2)
+        .padding(.bottom, SideBar.margin - (SideFoot.door - Door.side) / 2)
     }
+
+    /// The downloads' and the plus's glyph size.
+    static let glyph: CGFloat = 14
+    /// Their square, the hover's: the header's doors' 30, not a row's 26,
+    /// which sat tight round the larger glyphs (Yap).
+    static let door: CGFloat = 30
 
     /// The spaces, Mail's among them in its place (turnOrder), in Mail's
     /// foot too: the way back out is one of them (footShowsSpaces).
@@ -510,12 +520,12 @@ struct FootPlus: View {
     // rows over it round so too.
     var body: some View {
         Button { show() } label: {
-            Symbol("plus", size: 11, weight: .medium)
+            Symbol("plus", size: SideFoot.glyph, weight: .medium)
                 // Arc's: a cross in 0.1 s, once the menu is up.
                 .rotationEffect(.degrees(open ? 45 : 0))
                 .animation(still ? nil : .easeOut(duration: 0.1), value: open)
                 .foregroundStyle(open || hovering ? Palette.ink : Palette.muted(on: tone))
-                .frame(width: Door.side, height: Door.side)
+                .frame(width: SideFoot.door, height: SideFoot.door)
                 .contentShape(RoundedRectangle(cornerRadius: SideBar.radius, style: .continuous))
         }
         .buttonStyle(Door.Give())

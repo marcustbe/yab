@@ -171,6 +171,41 @@ extension Extensions {
                 await extensions.launch()
             }
         }
+        watchForRest()
+    }
+
+    /// Woken by a WebKit page (a site's rule, Twitch on stock CEF, a live
+    /// stream's fallback), they went on until quit. Once no WebKit page of
+    /// the default's own, and no extension page in a tab, has been open for
+    /// two looks in a row, they rest again, as at launch, and the next
+    /// WebKit page wakes them as the first did. What they kept meanwhile
+    /// crosses to Chromium on its next pass (`bringStorageHome` merges).
+    private static var restWatch: Task<Void, Never>?
+    static let restLook: Duration = .seconds(90)
+
+    private static func watchForRest() {
+        restWatch?.cancel()
+        restWatch = Task { @MainActor in
+            var idle = 0
+            while idle < 2 {
+                try? await Task.sleep(for: restLook)
+                if Task.isCancelled || !PageEngineFactory.chromiumEnabled { return }
+                idle = webKitPagesNeedThem ? 0 : idle + 1
+            }
+            restWatch = nil
+            guard !webKitPagesNeedThem else { return watchForRest() }
+            webKitPageSeen = false
+            for extensions in all { inTurn { extensions.restAgain() } }
+        }
+    }
+
+    /// A WebKit page the extensions act on, or one of theirs in a tab.
+    private static var webKitPagesNeedThem: Bool {
+        Tab.every.contains { tab in
+            guard !tab.gone else { return false }
+            if (tab.pending ?? tab.address).flatMap(Browser.extensionHost(of:)) != nil { return true }
+            return tab.builtPage?.engine == .webKit && tab.engineFactory.followsGlobalSelection
+        }
     }
 
     // MARK: one sign-in at a time

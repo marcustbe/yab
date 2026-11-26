@@ -58,13 +58,15 @@ struct ColumnLayoutTests {
         #expect(ColumnLayout.height(items) == (rows > 0 ? CGFloat(rows) * ColumnLayout.step - SideBar.gap - short : 0))
     }
 
-    @Test func todaysTabsAloneAreNewTabThenTheRows() {
+    @Test func todaysTabsAloneAreTheRowsThenNewTab() {
         let (browser, folders) = world { browser in
             for n in 0..<4 { _ = browser.open(URL(string: "https://example.test/\(n)")!, foreground: n == 0) }
         }
         defer { close(browser) }
         let items = ColumnLayout.live(browser, folders: folders)
-        #expect(items.map(\.id).prefix(2) == ["line", "new-tab"])
+        // New Tab under today's tabs (Yap), the line still heading them.
+        #expect(items.first?.id == "line")
+        #expect(items.last?.id == "new-tab")
         agrees(browser, folders)
     }
 

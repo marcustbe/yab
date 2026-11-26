@@ -949,6 +949,16 @@ struct DevRoom: Layout {
             gap = Backdrop.inset
             corner = card ? Backdrop.corner : Radius.control
         }
+
+        /// Nothing between: the chat's column on an edge-to-edge page,
+        /// against the page and the window's edges as the tabs' column is.
+        static let flush = Rim(inset: 0, gap: 0, corner: 0)
+
+        private init(inset: CGFloat, gap: CGFloat, corner: CGFloat) {
+            self.inset = inset
+            self.gap = gap
+            self.corner = corner
+        }
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

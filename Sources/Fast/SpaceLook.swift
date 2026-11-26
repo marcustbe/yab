@@ -161,10 +161,13 @@ struct ColorEditor: View {
     /// Ticks at each fifth, as Arc's; a double click goes back to the
     /// transparency the editor opened on.
     private var wave: some View {
-        LookSlider(track: .wave, value: CGFloat(transparency), step: 0.2, reset: CGFloat(opened),
+        // The track's whole length runs to clear (Yap): stored past 1, where
+        // the scale stopped before, so saved looks keep their place.
+        let most = BackdropTransparency.most
+        return LookSlider(track: .wave, value: CGFloat(transparency / most), step: 0.2, reset: CGFloat(opened / most),
                    glass: glass, resetGlass: openedGlass, tint: Color(nsColor: worn(lch)),
                    says: { "Transparency \(Int(($0 * 100).rounded()))%" }) { t in
-            transparency = BackdropTransparency.clamp(Double(t))
+            transparency = BackdropTransparency.clamp(Double(t) * most)
         }
     }
 

@@ -605,6 +605,8 @@ final class History: ObservableObject {
     /// The write a change has scheduled and not yet made, so a flush can
     /// take its place rather than let it land later over newer rows.
     private var pendingSave: DispatchWorkItem?
+    /// When the write scheduled lands.
+    private var pendingAt: DispatchTime?
     private let storage: URL?
 
     convenience init() { self.init(file: History.file) }
@@ -720,8 +722,14 @@ final class History: ObservableObject {
         guard !title.isEmpty, var seen = visits[key], seen.title != title else { return }
         seen.title = title
         visits[key] = seen
-        save()
+        // Only a name, no visit: written with the next visit, or a while
+        // after, or at quit. A page that renames itself every two seconds
+        // (unread counts, clocks) wrote the whole file each time.
+        save(after: History.retitleWait)
     }
+
+    /// How long a title alone waits to be written.
+    static let retitleWait: TimeInterval = 15
 
     /// Somewhere asked for in the field. The visit itself is counted when
     /// the page lands; this only says it was meant.
@@ -914,11 +922,7 @@ final class History: ObservableObject {
     }
 
     func retitle(_ url: URL, _ title: String) {
-        let key = History.key(for: url)
-        guard !title.isEmpty, var seen = visits[key], seen.title != title else { return }
-        seen.title = title
-        visits[key] = seen
-        save()
+        retitle(url, title: title)
     }
 
     func forget() {
@@ -1534,17 +1538,81 @@ final class History: ObservableObject {
     static let cap = 2_000
 
     private static var folder: URL { Store.folder }
-    private static var file: URL { Store.file("history.json") }
+    private nonisolated static var file: URL { Store.file("history.json") }
 
     private func load() {
-        guard let storage, let data = try? Data(contentsOf: storage) else { return }
-        guard let list = try? JSONDecoder().decode([Visit].self, from: data) else {
-            Store.quarantine(storage)
-            return
+        guard let storage else { return }
+        let read = (storage == History.file ? History.early.take() : nil) ?? History.read(storage)
+        switch read {
+        case .none: return
+        case .broken: Store.quarantine(storage)
+        case .places(let loaded, let ported):
+            if ported { pendingPortKeys = true }
+            visits = loaded
         }
+    }
+
+    /// The file as read: nothing there, not readable, or its places.
+    enum Read: @unchecked Sendable {
+        case none
+        case broken
+        case places([String: Visit], ported: Bool)
+    }
+
+    nonisolated static func read(_ storage: URL) -> Read {
+        guard let data = try? Data(contentsOf: storage) else { return .none }
+        guard let list = try? JSONDecoder().decode([Visit].self, from: data) else { return .broken }
         var loaded = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.last >= b.last ? a : b })
-        if History.keyPorts(&loaded) { pendingPortKeys = true }
-        visits = loaded
+        let ported = History.keyPorts(&loaded)
+        return .places(loaded, ported: ported)
+    }
+
+    /// The history read off the main thread at launch, before anything asks
+    /// for it: decoding tens of thousands of places on the main thread at the
+    /// first page or the first key cost a visible part of a second. Taken
+    /// once, by the first History on that file; asked before it is read, the
+    /// main thread waits for the read under way rather than reading again.
+    nonisolated static func warm() {
+        early.start(file)
+    }
+
+    nonisolated private static let early = Early()
+
+    private final class Early: @unchecked Sendable {
+        private let lock = NSLock()
+        private var started = false
+        private var taken = false
+        private var result: Read?
+        private let done = DispatchGroup()
+
+        func start(_ file: URL) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !started else { return }
+            started = true
+            done.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let read = History.read(file)
+                lock.lock()
+                result = read
+                lock.unlock()
+                done.leave()
+            }
+        }
+
+        /// The read, once; nil when none was started or it was taken.
+        func take() -> Read? {
+            lock.lock()
+            guard started, !taken else { lock.unlock(); return nil }
+            taken = true
+            lock.unlock()
+            done.wait()
+            lock.lock()
+            defer { lock.unlock() }
+            let read = result
+            result = nil
+            return read
+        }
     }
 
     /// Set when `load` gave places their ports, to write them down once.
@@ -1645,15 +1713,56 @@ final class History: ObservableObject {
 
     /// Coalesced writes keep every imported visit. Encoding and disk work
     /// run on one background queue, so a later deletion always wins.
-    private func save() {
-        guard storage != nil, pendingSave == nil else { return }
+    /// A visit is written within a second and a half, so a crash loses
+    /// little; a title alone may wait longer (`retitleWait`). A write
+    /// already due sooner stands; one due later is brought forward. Quit
+    /// writes whatever is waiting (`flushNow`).
+    private func save(after delay: TimeInterval = 1.5) {
+        guard storage != nil else { return }
+        let at = DispatchTime.now() + delay
+        if pendingSave != nil, let pendingAt, pendingAt <= at { return }
+        pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             pendingSave = nil
+            pendingAt = nil
+            History.waiting[ObjectIdentifier(self)] = nil
             persist()
         }
         pendingSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        pendingAt = at
+        History.waiting[ObjectIdentifier(self)] = self
+        History.watchQuit()
+        DispatchQueue.main.asyncAfter(deadline: at, execute: work)
+    }
+
+    /// Every History with a write waiting, written before the app goes.
+    private static var waiting: [ObjectIdentifier: History] = [:]
+    private static var quitWatch: NSObjectProtocol?
+
+    private static func watchQuit() {
+        guard quitWatch == nil else { return }
+        quitWatch = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for history in waiting.values { history.flushNow() }
+            }
+        }
+    }
+
+    /// The waiting write made now, before this returns: at quit, where a
+    /// write still waiting lost the last visits.
+    func flushNow() {
+        guard let storage, let pending = pendingSave else { return }
+        pending.cancel()
+        pendingSave = nil
+        pendingAt = nil
+        History.waiting[ObjectIdentifier(self)] = nil
+        let snapshot = visits
+        History.writes.sync {
+            guard let data = try? JSONEncoder().encode(Array(snapshot.values)) else { return }
+            try? FileManager.default.createDirectory(at: storage.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: storage, options: .atomic)
+        }
     }
 
     private func persist(then done: @escaping () -> Void = {}) {
@@ -1676,6 +1785,8 @@ final class History: ObservableObject {
     func flush() async {
         pendingSave?.cancel()
         pendingSave = nil
+        pendingAt = nil
+        History.waiting[ObjectIdentifier(self)] = nil
         await withCheckedContinuation { continuation in
             persist { continuation.resume() }
         }

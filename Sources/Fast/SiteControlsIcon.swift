@@ -62,7 +62,7 @@ struct SiteControlsIcon: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(live ? Color.red.opacity(0.14) : Palette.wash)
+            Circle().fill(live ? Color.red.opacity(0.14) : PanelInk.wash)
             Circle().fill(Palette.ink).opacity(on && !live ? 1 : 0)
             if let glyph {
                 drawn(glyph).frame(width: Self.side, height: Self.side)

@@ -133,3 +133,92 @@ extension McpToolsTests {
         #expect((result["structuredContent"] as? [String: Any])?["waitingOperation"] as? String == "OP1")
     }
 }
+
+// locate and find on Buffer's queue picked the sidebar's wrapper row,
+// `clickable "Verneri Brander New post …"`, over the page's own button.
+extension McpToolsTests {
+    static func page(_ tree: String) -> (String, [String: Any]) -> [String: Any] {
+        { name, _ in ["content": [["type": "text", "text": name == "snapshot" ? tree : "tab: t1"]], "isError": false] }
+    }
+
+    static let buffer = """
+    tab: t1 · Buffer · https://publish.buffer.com
+    navigation "Sidebar"
+      e32 clickable "Verneri Brander New post Pages for Verneri Brander"
+      e40 link "Create" href=/create
+    main
+      heading "Queue" level=1
+      e208 button "New Post"
+      e218–e222 button "New" ×5
+      e230 clickable "New Post"
+    """
+
+    @Test func locatePicksTheExactNamedControlOverAWrapperRow() {
+        let result = McpRun.run("return tab('t1').locate(['New Post', 'Create', 'Missing'])", tool: Self.page(Self.buffer))
+        let words = Self.words(result)
+        #expect(words.contains(#""New Post": "e208""#))
+        #expect(words.contains(#""Create": "e40""#))
+        #expect(words.contains(#""Missing": null"#))
+        #expect(!words.contains("match equally"))
+    }
+
+    @Test func sameCaseBeforeOtherCaseAndShortestNameLast() {
+        let tree = """
+        e1 clickable "Verneri Brander New post Pages"
+        e2 button "Save draft and New post"
+        e3 clickable "new post"
+        e4 button "New post"
+        """
+        let picked = McpRun.run("const t = tab('t1'); return [t.find('New post'), t.find('NEW POST'), t.find('post Pages'), t.find('draft')].join(' ')",
+                                tool: Self.page(tree))
+        // Same case wins; any case then a control; a name that holds it; the line.
+        #expect(Self.words(picked).hasPrefix("e4 e4 e1 e2"))
+        let regex = McpRun.run("return tab('t1').find(/new post/i)", tool: Self.page(tree))
+        #expect(Self.words(regex).hasPrefix("e4"))
+    }
+
+    @Test func tiesAreSaidAndListed() {
+        let result = McpRun.run("const t = tab('t1'); return [t.locate(['New']).New, t.candidates('New').length]", tool: Self.page(Self.buffer))
+        let words = Self.words(result)
+        #expect(words.contains(#"locate "New": 5 match equally (e218, e219, e220, e221, e222), took e218"#))
+        #expect(words.contains("\"e218\",\n 4"))
+        // One clear winner says nothing.
+        #expect(!Self.words(McpRun.run("tab('t1').find('Create')", tool: Self.page(Self.buffer))).contains("equally"))
+    }
+
+    @Test func foldedRowsKeepEveryRef() {
+        let result = McpRun.run("return tab('t1').refs(/button \"New\"/).map(r => r.refs.join(','))", tool: Self.page(Self.buffer))
+        #expect(Self.words(result).contains("e218,e219,e220,e221,e222"))
+        let listed = McpRun.run("return tab('t1').find('Next')", tool: Self.page("f1e3,f1e9,f1e12 button \"Next\" ×3"))
+        #expect(Self.words(listed).contains("3 match equally (f1e3, f1e9, f1e12)"))
+    }
+
+    @Test func inspectIsASnapshotWithItsQuery() {
+        var asked: [String: Any] = [:]
+        _ = McpRun.run("tab('t1').inspect('Publish Now', {limit: 3})") { name, input in
+            if name == "snapshot" { asked = input }
+            return Self.tool(name, input)
+        }
+        #expect(asked["inspect"] as? String == "Publish Now")
+        #expect(asked["limit"] as? Int == 3)
+        #expect(asked["tab"] as? String == "t1")
+    }
+
+    /// An eval with a syntax error came back at column 2862 of Yab's own
+    /// wrapper; it is said against the agent's lines.
+    @Test @MainActor func syntaxErrorsPointIntoTheAgentsScript() throws {
+        let said = try #require(AgentPage.syntaxSpot("const a = 1;\nconst b = [a, 2;\nreturn b"))
+        #expect(said.contains("SyntaxError"))
+        #expect(said.contains("at line 2"))
+        #expect(said.contains("2 | const b = [a, 2;"))
+        #expect(said.contains("at line 2, column 16"))
+        let first = try #require(AgentPage.syntaxSpot("foo(1, ))"))
+        #expect(first.hasPrefix("SyntaxError: Unexpected token ')' at line 1, column 9 of your script:\n1 | foo(1, ))\n            ^"))
+        // A long one-liner shows the stretch around the spot.
+        let long = try #require(AgentPage.syntaxSpot("const rows = [...document.querySelectorAll('button')].map(b => ({ text: b.innerText, hidden: getComputedStyle(b).display === 'none' })));"))
+        #expect(long.contains("column 136"))
+        #expect(long.contains("1 | …"))
+        #expect(AgentPage.syntaxSpot("const x = await 1; return x") == nil)
+        #expect(AgentPage.syntaxSpot("document.title") == nil)
+    }
+}

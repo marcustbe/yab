@@ -57,11 +57,10 @@ struct KeptCloseAllTests {
         let now = Set(folderTabs(world).filter { !$0.asleep }.map(\.id))
         #expect(now.isSubset(of: awake))
         #expect(folderTabs(world).count == 7)
-        // The live Today's page closed. The other Today's rows were never
-        // loaded, so putting down retained pages leaves them asleep.
+        // Yap: ⌘W goes down today's rows, so each of today's it lands on
+        // is the next one closed; none is left behind awake.
         let remainingToday = browser.tabs.filter { !$0.kept }
-        #expect(Set(remainingToday.map(\.id)) == Set(today.dropLast().map(\.id)))
-        #expect(remainingToday.allSatisfy { $0.asleep })
+        #expect(remainingToday.isEmpty)
     }
 
     @Test func puttingAFolderTabDownReturnsToTheLiveFolderPageViewedBefore() {
@@ -115,19 +114,21 @@ struct KeptCloseAllTests {
         #expect(world.tabs["ga"]!.asleep)
     }
 
-    @Test func oneOfTodaysFromAnAwakeFolderTabGoesBackToIt() {
+    /// Yap: the row below, even for a link from a folder tab still awake.
+    @Test func oneOfTodaysFromAnAwakeFolderTabGoesDownTheRow() {
         let (world, today) = world(awake: ["amp"])
         defer { world.done() }
         let browser = world.browser
         today[1].from = world.tabs["amp"]!.id
         browser.select(world.tabs["amp"]!)
         browser.select(today[1])
+        let below = rowBelow(browser, today[1])
         browser.close(today[1])
-        #expect(browser.activeID == world.tabs["amp"]!.id)
+        #expect(below != nil && browser.activeID == below?.id)
     }
 
     /// The row out of its order (a kept folder's tab among today's): the
-    /// neighbor is still one of today's.
+    /// tab landed on is still one of today's, the one below.
     @Test func repeatedCloseUsesTodaysNeighborEvenWithAFolderTabBesideIt() {
         let (world, today) = world(awake: ["sem"])
         defer { world.done() }
@@ -137,10 +138,18 @@ struct KeptCloseAllTests {
         browser.lay(row)
         browser.select(today[1])
         browser.select(today[3])
+        var below = rowBelow(browser, today[3])
         browser.close(today[3])
-        #expect(browser.activeID == today[1].id)
-        browser.close(today[1])
-        #expect(browser.active?.kept == false)
-        #expect(browser.activeID == today[0].id)
+        #expect(browser.active?.kept == false && browser.activeID == below?.id)
+        let now = browser.active!
+        below = rowBelow(browser, now)
+        browser.close(now)
+        #expect(browser.active?.kept == false && browser.activeID == below?.id)
+    }
+
+    private func rowBelow(_ browser: Browser, _ tab: Tab) -> Tab? {
+        let row = browser.tabs.filter { $0.pin == nil && !$0.kept && !Switcher.agents($0) }
+        guard let at = row.firstIndex(where: { $0 === tab }) else { return nil }
+        return at + 1 < row.count ? row[at + 1] : at > 0 ? row[at - 1] : nil
     }
 }

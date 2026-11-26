@@ -51,6 +51,22 @@ extension Browser {
 
 // MARK: - the panel
 
+/// Fills inside the panel, which stands on the popover's glass (Yap): let
+/// through, so a tile or a row reads as a step on the glass rather than an
+/// opaque gray slab; darker under the pointer in the light, never lighter.
+enum PanelInk {
+    static let wash = Color(nsColor: pair(0.06, 0.10))
+    static let washHover = Color(nsColor: pair(0.10, 0.15))
+    static let hover = Color(nsColor: pair(0.05, 0.07))
+
+    private static func pair(_ light: CGFloat, _ dark: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? NSColor(white: 1, alpha: dark) : NSColor(white: 0, alpha: light)
+        }
+    }
+}
+
 /// What the panel holds: the page's four things to do, the extensions, this
 /// site, the connection at the foot.
 struct SiteControlsView: View {
@@ -91,7 +107,7 @@ struct SiteControlsView: View {
         // Its own height, for the panel to follow (ExtensionPanel.follow).
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ExtensionPanel.shared.follow($0, filter: "") }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Palette.ground)
+        // No ground of its own: the popover's glass shows through (Yap).
     }
 
     // MARK: the main page
@@ -133,7 +149,7 @@ struct SiteControlsView: View {
         .padding(Self.inset)
     }
 
-    /// Share, Capture, Hide Elements, and Reading Mode when the page has an
+    /// Share, Hide Elements, and Reading Mode when the page has an
     /// article, Translate when it hasn't; Float Video on a site whose video
     /// is the point of it, or while its video is out.
     private var actions: some View {
@@ -149,10 +165,7 @@ struct SiteControlsView: View {
             } else {
                 TileFace(symbol: "square.and.arrow.up", dim: true)
             }
-            Tile(symbol: "camera", tip: "Capture", shortcut: "Capture…", enabled: page && inRow) {
-                ExtensionPanel.shared.close()
-                browser.capture.start()
-            }
+            // No Capture tile in Yap: Marcus asked for it gone.
             Tile(symbol: "eye.slash", tip: "Hide Elements", shortcut: "Hide Elements…", enabled: page && inRow) {
                 ExtensionPanel.shared.close()
                 browser.toggleHiding()
@@ -432,7 +445,7 @@ struct SiteControlsView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: SiteControlsView.inner - 4, style: .continuous)
-                .fill(hovering ? Palette.hover : .clear))
+                .fill(hovering ? PanelInk.hover : .clear))
             .contentShape(Rectangle())
             .onHover { inside in
                 hovering = inside
@@ -537,7 +550,7 @@ struct SiteControlsView: View {
                     Symbol(facts.secure ? "lock" : "lock.open", size: 11, weight: .medium)
                         .foregroundStyle(facts.connection.alarm ? Color.red.opacity(0.85) : Palette.ink)
                         .frame(width: 28, height: 28)
-                        .background(Circle().fill(Palette.wash))
+                        .background(Circle().fill(PanelInk.wash))
                     Text(facts.connection.title)
                         .sidebarFont(size: 13, weight: .semibold)
                         .foregroundStyle(facts.connection.alarm ? Color.red.opacity(0.85) : Palette.ink)
@@ -614,7 +627,7 @@ struct SiteControlsView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: SiteControlsView.inner - 4, style: .continuous)
-                .fill(hovering && (row.act != nil || row.menu != nil) ? Palette.hover : .clear))
+                .fill(hovering && (row.act != nil || row.menu != nil) ? PanelInk.hover : .clear))
             .contentShape(Rectangle())
         }
     }
@@ -648,7 +661,7 @@ struct SiteControlsView: View {
                 }
                 .frame(width: 14, height: 14)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? PanelInk.washHover : PanelInk.wash))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -677,7 +690,7 @@ struct SiteControlsView: View {
                 Symbol(symbol, size: 10, weight: .medium)
                     .foregroundStyle(hovering ? Palette.ink : Palette.muted)
                     .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                    .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? PanelInk.washHover : PanelInk.wash))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -703,7 +716,7 @@ struct SiteControlsView: View {
                 .foregroundStyle(alarm ? Color.red.opacity(0.85) : Palette.ink)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? PanelInk.washHover : PanelInk.wash))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -724,7 +737,7 @@ struct TileFace: View {
             .foregroundStyle(dim ? Palette.faint : Palette.ink)
             .frame(maxWidth: .infinity)
             .frame(height: SiteControlsView.tile)
-            .background(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+            .background(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous).fill(hovering ? PanelInk.washHover : PanelInk.wash))
             .contentShape(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous))
     }
 }
@@ -769,7 +782,7 @@ private struct ExtensionTile: View {
                 .frame(width: 22, height: 22)
                 .frame(maxWidth: .infinity)
                 .frame(height: SiteControlsView.tile)
-                .background(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                .background(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous).fill(hovering ? PanelInk.washHover : PanelInk.wash))
                 // The pin up in the corner: the badge, a count or "!", is
                 // on the icon's foot, where toolbars usually put it, and sat
                 // over the pin when both were down there.
@@ -972,6 +985,8 @@ struct SiteControlsDoor: View {
     /// The sliders' line, the weight of the doors beside them: the band's
     /// camera and the plate's link.
     var stroke: CGFloat = 1.5
+    /// In the sidebar's address plate (SidePlate.doorHover).
+    var plate = false
     @ObservedObject private var state = SiteControlsState.shared
     /// The window's sign-in's extensions (ExtensionSignIns).
     @ObservedObject private var here = ExtensionsHere.shared
@@ -1000,7 +1015,8 @@ struct SiteControlsDoor: View {
                 .frame(width: side, height: side)
                 .background(RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .fill(live != nil ? Color.red.opacity(open || hovering ? 0.24 : 0.16)
-                          : open ? Palette.wash(on: tone) : hovering ? Palette.hover(on: tone) : .clear))
+                          : open ? (plate ? SidePlate.doorOpen : Palette.wash(on: tone))
+                          : hovering ? (plate ? SidePlate.doorHover : Palette.hover(on: tone)) : .clear))
                 .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         }
         .buttonStyle(Door.Give())
@@ -1083,7 +1099,16 @@ struct SidePlate: View {
     /// The plate's height at the column's density (Density), with the
     /// pins' corner under it (SideBar.corner).
     static var height: CGFloat { Density.current.plate }
-    static var corner: CGFloat { SideBar.corner(height) }
+    /// Round ends, a capsule (Yap, 2026-11-25).
+    static var corner: CGFloat { height / 2 }
+    /// The address's inset from the plate's left end, more than the 10 it
+    /// was: the capsule's round end came close to the words (Yap).
+    static let lead: CGFloat = 14
+    /// The doors' ground in the plate under the pointer and while open: a
+    /// gray let through, as the chat head's, not the palette's opaque
+    /// hover and white wash, heavy on the glass plate (Yap).
+    static let doorHover = Palette.ink.opacity(0.07)
+    static let doorOpen = Palette.ink.opacity(0.11)
     /// From the plate's edge to its doors, and their corner, concentric.
     static let air: CGFloat = 4
     static var door: CGFloat { height - 2 * air }
@@ -1150,7 +1175,8 @@ struct SidePlate: View {
         }()
         // A window of an extension's own under its pin keeps the pins
         // in, the one it stands under lit (PlatePin).
-        let near = near || popped || pinned.contains { hung.ids.contains($0.id) }
+        // Yap: only the plate under the pointer, not anywhere in the column.
+        let near = hovering || popped || pinned.contains { hung.ids.contains($0.id) }
         // Only with the pointer in the column, as the link and the sliders:
         // a count or "!" kept one at rest, and it stood where it does in the
         // row, before the link and sliders faded out after it, in the middle
@@ -1166,21 +1192,20 @@ struct SidePlate: View {
 
         // The link and the sliders fade in about as long as Arc's take; the
         // sliders stay with their panel up, a dot or a call to show.
-        let up = near || hovering || ticked || card.openFor == tab.id || boostEditor.owns(tab)
+        let up = near || card.openFor == tab.id || boostEditor.owns(tab)
         let blocker = paused && up
         let live: String? = camera ? "video" : microphone ? "mic" : nil
         // A window kept back: "Window blocked" where the link stands (WindowChip).
         let chip = facts.isSite && !tab.windows.blocked.isEmpty
-        let link = facts.isSite && up && !chip
         let sliders = up || extensions.dotted || live != nil
-        let doors = (blocker ? 1 : 0) + shownPins.count + (link ? 1 : 0) + (sliders ? 1 : 0)
+        let doors = (blocker ? 1 : 0) + shownPins.count + (sliders ? 1 : 0)
         // What the doors cover of the site's end, the site fading out under it.
         let cover = chip ? WindowChip.cover(after: (blocker ? 1 : 0) + shownPins.count)
             : doors == 0 ? 0 : CGFloat(doors) * (Self.door + 2) - 2 + Self.air
 
         // The site's own inset is under the doors' cover too.
         let plate = name(cut: max(0, cover - 10))
-            .padding(.leading, asking ? PlateGlass.lead : 10)
+            .padding(.leading, asking ? PlateGlass.lead : SidePlate.lead)
             .padding(.trailing, 10) // design: the site's own inset, the glass only ever on its left
             .frame(maxWidth: .infinity, alignment: .leading)
             .mask {
@@ -1208,16 +1233,7 @@ struct SidePlate: View {
                     if chip {
                         WindowChip(browser: browser, tab: tab)
                     }
-                    if facts.isSite && !chip {
-                        PlateDoor(tip: "Copy URL", shortcut: "Copy URL", tint: ticked ? Palette.ink : nil) {
-                            browser.copyAddress(door: true)
-                        } glyph: {
-                            CopyMark(ticked: ticked, side: (Self.glyph * Glyphs.scale).rounded())
-                        }
-                        .opacity(link ? 1 : 0)
-                        .allowsHitTesting(link)
-                    }
-                    SiteControlsDoor(browser: browser, tab: tab, live: live, side: Self.door, corner: Self.inner, glyph: Self.glyph + 1)
+                    SiteControlsDoor(browser: browser, tab: tab, live: live, side: Self.door, corner: Self.inner, glyph: Self.glyph + 1, plate: true)
                         .opacity(sliders ? 1 : 0)
                         .allowsHitTesting(sliders)
                 }
@@ -1238,7 +1254,6 @@ struct SidePlate: View {
         .animation(Motion.quick, value: near)
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: card.openFor)
-        .animation(Motion.quick, value: ticked)
         .onChange(of: browser.copies) { _, _ in tick() }
         .onChange(of: tab.id) { _, _ in
             untick?.cancel()
@@ -1300,7 +1315,23 @@ struct SidePlate: View {
                         }
                     }
             }
+            // Copied (⇧⌘C), said in the address's place (Yap), as Dia says
+            // it: the address lifts away as the note rises in under it,
+            // both on one soft spring, and back the same way.
+            // What leaves goes quickly, what comes follows a beat later,
+            // so the two words never stand muddled over each other.
+            .opacity(ticked ? 0 : 1)
+            .offset(y: ticked && !still ? -CopyNote.lift : 0)
+            .animation(ticked ? CopyNote.leave : CopyNote.arrive, value: ticked)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) {
+                CopyNote(tone: tone)
+                    .opacity(ticked ? 1 : 0)
+                    .scaleEffect(ticked || still ? 1 : 0.94, anchor: .leading)
+                    .offset(y: ticked || still ? 0 : CopyNote.lift)
+                    .animation(ticked ? CopyNote.arrive : CopyNote.leave, value: ticked)
+                    .allowsHitTesting(false)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1316,7 +1347,29 @@ struct SidePlate: View {
         ticked = true
         let work = DispatchWorkItem { ticked = false }
         untick = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + CopyMark.held, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work) // design: long enough to read "URL copied" (Yap)
+    }
+}
+
+/// "URL copied" with a link, in the plate's words' place (⇧⌘C).
+struct CopyNote: View {
+    let tone: Tone?
+    /// How far the address and the note travel as they trade places.
+    static let lift: CGFloat = 7
+    /// Soft in, a touch of settle, after the other has mostly gone: no pop.
+    static let arrive = Animation.spring(duration: 0.38, bounce: 0.12).delay(0.09)
+    /// Out quickly, easing away.
+    static let leave = Animation.easeOut(duration: 0.14)
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Symbol("link", size: 11, weight: .medium)
+            Text("URL copied")
+        }
+        .sidebarFont(size: 12.5)
+        .lineLimit(1)
+        .fixedSize()
+        .foregroundStyle(Palette.strong(on: tone))
     }
 }
 
@@ -1351,7 +1404,7 @@ struct StillPlate: View {
                     .frame(width: SidePlate.fade)
             }
         }
-        .padding(.leading, asking ? PlateGlass.lead : 10)
+        .padding(.leading, asking ? PlateGlass.lead : SidePlate.lead)
         .padding(.trailing, 10) // design: the site's own inset, as SidePlate's
         .frame(height: SidePlate.height)
         .overlay(PlateGlass(shown: asking))
@@ -1443,13 +1496,26 @@ private struct PlateGround: View {
     let hovering: Bool
     let frosted: Bool
     @Environment(\.tone) private var tone
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        RoundedRectangle(cornerRadius: SidePlate.corner, style: .continuous)
-            .fill(Palette.resting(on: tone, hovering: hovering))
-            .background {
-                if frosted { PlateBlur(corner: SidePlate.corner) }
-            }
+        // The rows' hover gray at rest, as Yap wants the address in it;
+        // a step further under the pointer.
+        let shape = RoundedRectangle(cornerRadius: SidePlate.corner, style: .continuous)
+        if #available(macOS 26.0, *), PullView.glassy, !reduceTransparency {
+            // Liquid Glass (Yap, 2026-11-25), a step of the hover gray
+            // over it under the pointer.
+            Color.clear
+                .glassEffect(.regular, in: shape)
+                .overlay(shape.fill(Palette.hover(on: tone)).opacity(hovering ? 0.7 : 0))
+        } else {
+            shape
+                .fill(Palette.hover(on: tone))
+                .overlay(shape.fill(Palette.hover(on: tone)).opacity(hovering ? 0.7 : 0))
+                .background {
+                    if frosted { PlateBlur(corner: SidePlate.corner) }
+                }
+        }
     }
 }
 
@@ -1461,7 +1527,7 @@ struct PlateGlass: View {
     @Environment(\.tone) private var tone
 
     /// From the plate's edge to the glass.
-    static let edge: CGFloat = 9
+    static let edge: CGFloat = 13 // design: 4 more with the plate's round end (Yap)
     static var side: CGFloat { (SidePlate.glyph * Glyphs.scale).rounded() }
     /// Where the words start with the glass in front of them.
     static var lead: CGFloat { edge + side + 6 }
@@ -1510,7 +1576,7 @@ struct PlatePin: View {
                 .frame(width: 18, height: 18)
                 .frame(width: width ?? side, height: side)
                 .background(RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .fill(lit ? Palette.wash(on: tone) : hovering ? Palette.hover(on: tone) : plated ? Palette.wash(on: tone) : .clear))
+                    .fill(lit ? SidePlate.doorOpen : hovering ? SidePlate.doorHover : plated ? Palette.wash(on: tone) : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(Door.Give())
@@ -1548,7 +1614,7 @@ private struct PlateDoor<Glyph: View>: View {
                 .foregroundStyle(tint ?? (hovering ? Palette.ink : Palette.muted(on: tone)))
                 .frame(width: SidePlate.door, height: SidePlate.door)
                 .background(RoundedRectangle(cornerRadius: SidePlate.inner, style: .continuous)
-                    .fill(hovering ? Palette.hover(on: tone) : .clear))
+                    .fill(hovering ? SidePlate.doorHover : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(Door.Give())

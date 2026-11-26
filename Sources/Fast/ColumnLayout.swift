@@ -223,7 +223,8 @@ enum ColumnLayout {
         let folders = given ?? .shared
         switch cell {
         case .empty: return 1
-        case .line: return folders.lined ? Folders.lineRows : 1
+        // Just the line now; New Tab is the last row (Folders.slots).
+        case .line: return folders.lined ? Folders.lineRows : 0
         case .gap: return 1
         case .tab(let tab):
             let place = folders.place(of: tab)
@@ -334,11 +335,12 @@ enum ColumnLayout {
                 add(nest.key, .nest(nest, count: 0, over: nil), indent: indent)
             case .line:
                 add("line", .line, indent: 0, shown: lineShown)
-                add("new-tab", .newTab, indent: 0)
             case .gap:
                 add("gap", .gap, indent: 0)
             }
         }
+        // New tab under today's tabs, not over them (Yap).
+        add("new-tab", .newTab, indent: 0)
         return items
     }
 
@@ -460,9 +462,8 @@ enum ColumnLayout {
                 }
             case .line:
                 add("line", .line, indent: 0)
-                add("new-tab", .newTab, indent: 0)
             case .newTab:
-                add("new-tab", .newTab, indent: 0)
+                break
             case .folder(let folder):
                 if let nest = folder.nest {
                     let indent = CGFloat(max(0, nest.depth - 1)) * Folders.indent
@@ -474,6 +475,8 @@ enum ColumnLayout {
                 add("more " + folder, .more(folder, count), indent: Folders.indent)
             }
         }
+        // New tab under today's tabs, as the live column has it.
+        add("new-tab", .newTab, indent: 0)
         let width = browser.prefs.sideWidth
         let plated = browser.sidePlated(row)
         let top = SideBar.pinsTop(plated: plated, extensions: SidePlate.pinsHeight(in: browser, space: space.id, tab: all.first { $0.id == row.active }))

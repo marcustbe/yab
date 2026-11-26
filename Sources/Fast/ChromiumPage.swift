@@ -63,6 +63,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     var isDevToolsFrontend = false
     /// The page the last time it was in front (`pictureSoon`).
     private(set) var lastPicture: NSImage?
+    private var lastPictureURL: URL?
     private var pictureTask: Task<Void, Never>?
     weak var navigationTab: Tab?
     private var tab: Tab? { get { navigationTab } set { navigationTab = newValue } }
@@ -133,6 +134,14 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     private var inputSubmission: Task<Void, Never>?
     private var inputReplies: [UUID: Task<Void, Never>] = [:]
     @MainActor private final class InputReply { var task: Task<Void, Never>? }
+    /// A pointer move still waiting its turn: a newer move replaces its point
+    /// instead of queuing behind it (the page only needs where the pointer is).
+    @MainActor private final class WaitingMove {
+        var fields: [String: JSONValue]; var taken = false; var submission: Task<Void, Never>?
+        init(_ fields: [String: JSONValue]) { self.fields = fields }
+        func take() -> [String: JSONValue] { taken = true; return fields }
+    }
+    private var waitingMove: WaitingMove?
     private let remoteParent = CALayer()
     private var remoteLayer: CALayer?
     private var extensionPageOffset: CGPoint = .zero
@@ -151,6 +160,9 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
 
     private var desiredGeometry: ChromiumResize.Geometry?
     private var sentGeometry: ChromiumResize.Geometry?
+    /// A size asked again for want of its acknowledgement (sendGeometry).
+    private var resizeRetries = 0
+    private static let resizeWait: TimeInterval = 0.6
     /// The page's bottom left in screen points, its size (a resize moves the
     /// window's bottom) and its screen.
     struct ProducerPlace: Equatable { let x: CGFloat, y: CGFloat, size: CGSize, screen: CGDirectDisplayID }
@@ -472,12 +484,20 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         }
     }
     private func enqueueStreamingInput(_ fields: [String: JSONValue]) {
+        // Pointer-locked moves carry deltas, which add up: never merged.
+        let mergeable = fields["kind"] == .string("mouseMove") && !pointerLocked
+        if mergeable, let waiting = waitingMove, !waiting.taken, let submission = inputSubmission, waiting.submission == submission {
+            waiting.fields = fields; return
+        }
+        let move = mergeable ? WaitingMove(fields) : nil
+        waitingMove = move
         let previousSubmission = inputSubmission ?? tail
         let previousCompletion = tail
         let epoch = operationEpoch
         let reply = InputReply()
         let submission = Task { @MainActor [weak self] in
             await previousSubmission?.value
+            let fields = move?.take() ?? fields
             guard let self, !retired, !Task.isCancelled, operationEpoch == epoch else { return }
             do {
                 let (core, id) = try await endpoint()
@@ -503,6 +523,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             }
         }
         inputSubmission = submission
+        move?.submission = submission
         // Existing queueTail readers (snapshots, scripts and teardown) still
         // wait for every reply, even though consecutive pointer/wheel events stream.
         tail = Task { @MainActor in
@@ -1021,7 +1042,10 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             func document(_ address: URL?) -> String? {
                 address?.absoluteString.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
             }
-            guard p["keySystem"]?.string == "com.widevine.alpha",
+            // `codec.h264`: a live stream (YouTube) on a Chromium without
+            // H.264 and AAC, the stock CEF build. WebKit plays it.
+            let refused = p["keySystem"]?.string
+            guard refused == "com.widevine.alpha" || (refused == "codec.h264" && ChromiumProcess.stockCEF),
                   let target = p["url"]?.string.flatMap(URL.init(string:)),
                   ["http", "https"].contains(target.scheme?.lowercased() ?? ""),
                   target.documentAddress == url?.documentAddress, let tab, tab.builtPage === self else { return }
@@ -1204,6 +1228,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             firstPaintMayHaveCome()
         case "tab.resized":
             if resizeState.receive(p) {
+                resizeRetries = 0
                 if Store.testing { StageView.mark("fullscreen.resizeCommit", ["tab": remoteID ?? "",
                     "size": resizeState.committed.map { [Double($0.width), Double($0.height)] } ?? []]) }
                 restoreSurfaceAttachment()
@@ -1445,7 +1470,10 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     override func viewDidHide() { super.viewDidHide(); hoverLeft(); syncGeometry(); focusChanged() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); scripts.appearanceChanged() }
     override func viewDidUnhide() {
-        super.viewDidUnhide(); OpenTrace.mark("chromium.unhide"); restoreSurfaceAttachment(); syncGeometry(); focusChanged(); pictureSoon()
+        super.viewDidUnhide(); OpenTrace.mark("chromium.unhide"); restoreSurfaceAttachment(); syncGeometry(); focusChanged()
+        // Only a fallback behind PageStills' still of the page left: a tab
+        // switch back to a document already pictured takes no readback.
+        if lastPicture == nil || lastPictureURL != url { pictureSoon() }
         ChromiumDRMCookies.session(of: tab)?.pageChanged()
     }
 
@@ -1458,7 +1486,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             guard let self, !Task.isCancelled, window != nil, !isHiddenOrHasHiddenAncestor else { return }
             // Of the page shown now: a hide queued after it waits for it.
             snapshotInOrder(PageShot(width: 312, afterUpdates: false)) { [weak self] image, _ in
-                if let image { self?.lastPicture = image }
+                if let image { self?.lastPicture = image; self?.lastPictureURL = self?.url }
             }
         }
     }
@@ -1617,6 +1645,20 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
                 remoteParent.isHidden = !resizeState.canPresent
                 CATransaction.commit()
                 firstPaintMayHaveCome()
+            } else {
+                // Toggled ⌘S and ⌘E quickly, a size could be sent and never
+                // drawn: the page stayed at an older width, its stage's
+                // ground beside it (Yap, 2026-11-25). Not acknowledged in a
+                // while, the size is asked for again, a few times at most.
+                let asked = geometry
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.resizeWait) { [weak self] in
+                    guard let self, !self.retired, self.remoteID == id, self.resizeState.serial == token,
+                          self.sentGeometry == asked, self.resizeRetries < 3 else { return }
+                    self.resizeRetries += 1
+                    if Store.testing { StageView.mark("chromium.resizeRetry", ["tab": id, "serial": token]) }
+                    self.sentGeometry = nil
+                    self.syncGeometry()
+                }
             }
         }
         if visibilityUnknown || geometry.changesVisibility(from: sentGeometry) {

@@ -214,6 +214,9 @@ final class MailCenter: ObservableObject {
         let file = MailStore.file(for: account)
         Task.detached(priority: .userInitiated) {
             let store = MailStore(file: file)
+            // Its disk work here too, not on the main thread by the first frame.
+            MailNotify.begin(store)
+            MailAttach.sweep(store)
             await MainActor.run {
                 let center = MailCenter.shared
                 center.opening.remove(account)
@@ -241,9 +244,12 @@ final class MailCenter: ObservableObject {
         let wire = gmail.session === MailGmail.uncached ? MailWire() : nil
         if let wire { gmail.session = wire.session }
         let store = kept ?? MailStore(file: MailStore.file(for: account))
-        MailNotify.begin(store)
-        // Files of drafts the store let go of while Yab was away.
-        MailAttach.sweep(store)
+        // Files of drafts the store let go of while Yab was away (`open`
+        // did both for a store it opened).
+        if kept == nil {
+            MailNotify.begin(store)
+            MailAttach.sweep(store)
+        }
         let sync = MailSync(store: store, gmail: gmail) { Task { @MainActor in MailCenter.shared.touch() } }
         engines[account] = Engine(account: account, store: store, provider: gmail, sync: sync, wire: wire)
         MailRecall.shared.attach(engines[account]!)
@@ -257,8 +263,10 @@ final class MailCenter: ObservableObject {
     private func makeIMAP(_ account: String, store kept: MailStore?) {
         guard Self.runs(account), let setup = MailServerSetup.kept(account, in: Store.settings) else { return }
         let store = kept ?? MailStore(file: MailStore.file(for: account))
-        MailNotify.begin(store)
-        MailAttach.sweep(store)
+        if kept == nil {
+            MailNotify.begin(store)
+            MailAttach.sweep(store)
+        }
         let imap = MailIMAPAccount(setup: setup, store: store, password: {
             guard let password = MailSecret.password(for: account) else { throw MailTrouble.signedOut }
             return password
@@ -330,8 +338,12 @@ final class MailCenter: ObservableObject {
 
     /// Snoozed threads whose time came, or that someone wrote in, back; and
     /// mail of yours nobody answered by its reminder (MailFollowups).
-    private func wake(_ engine: Engine) {
-        if waker.take() {
+    /// `news`: a sync brought mail, which may answer a reminder or wake a
+    /// snoozed thread someone wrote in. A beat without looks only for what
+    /// time brought due, once each store has been looked over whole.
+    private func wake(_ engine: Engine, news: Bool = true) {
+        let whole = woken.insert(ObjectIdentifier(engine.store)).inserted
+        if waker.take(), news || whole || timeDue(engine) {
             let due = MailOps.wakeDue(engine.store)
             let reminded = MailFollowups.check(engine.store)
             if !due.isEmpty || !reminded.isEmpty { note() }
@@ -339,13 +351,29 @@ final class MailCenter: ObservableObject {
             // Nobody answered by its reminder: said, "Mila hasn’t answered".
             if !reminded.fired.isEmpty { Task { await MailNotify.shared.reminded(engine, threads: reminded.fired) } }
         }
-        MailLater.keepAgent(MailLater.waiting([engine.store]) || engines.values.contains { MailLater.waiting([$0.store]) })
+    }
+
+    /// The stores looked over whole once (`wake`).
+    private var woken: Set<ObjectIdentifier> = []
+
+    /// A snooze or a reminder whose time came, by the store's read-only look.
+    private func timeDue(_ engine: Engine) -> Bool {
+        let now = MailClock.now, store = engine.store.off
+        return store.snoozes().contains { $0.until.map { $0 <= now } ?? false }
+            || store.followups().contains { $0.fired == nil && $0.until <= now }
+    }
+
+    /// `yab mail flush`'s agent kept while anything waits to go out or come
+    /// back, once over every account.
+    private func keepAgent() {
+        MailLater.keepAgent(MailLater.waiting(engines.values.map(\.store.off)))
     }
 
     /// What is due woken now, not at the next beat (the bench's time
     /// moved on).
     func wakeNow() {
         for engine in engines.values { wake(engine) }
+        keepAgent()
     }
 
     /// The beat: snoozed threads whose time came go back, mail nobody
@@ -354,7 +382,8 @@ final class MailCenter: ObservableObject {
     private func tick() {
         timer = nil
         guard on else { return }
-        for engine in engines.values { wake(engine) }
+        for engine in engines.values { wake(engine, news: false) }
+        keepAgent()
         let now = Date()
         if !asleep {
             for engine in engines.values where !running.contains(engine.account) {
@@ -381,7 +410,8 @@ final class MailCenter: ObservableObject {
         // wake lock held by `yab mail flush`, a thread not here yet) waits
         // for the next ask rather than spinning the timer.
         let snoozed = engines.values.compactMap { engine in
-            (engine.store.snoozes().compactMap(\.until) + engine.store.followups().filter { $0.fired == nil }.map(\.until)).filter { $0 > now }.min()
+            // By the read-only look: the beat never waits behind a sync's writes.
+            (engine.store.off.snoozes().compactMap(\.until) + engine.store.off.followups().filter { $0.fired == nil }.map(\.until)).filter { $0 > now }.min()
         }.min()
         guard let at = MailCadence.next(asks: asks, snoozed: snoozed, now: now) else { return }
         let wait = at.timeIntervalSince(now)
@@ -406,7 +436,7 @@ final class MailCenter: ObservableObject {
         let at = Date()
         for engine in engines.values where (pressed || cadence(for: engine.account) != nil) && at >= rest[engine.account]?.until ?? .distantPast
             && (pressed || at.timeIntervalSince(last[engine.account] ?? .distantPast) > 2) {
-            run(engine)
+            run(engine, whole: pressed)
         }
         schedule()
     }
@@ -414,10 +444,14 @@ final class MailCenter: ObservableObject {
     /// One sync, then whatever you did goes out, even when the sync fell
     /// short: a thread archived here shouldn't wait on a list from Gmail.
     /// Off the main thread, back once with what came of it. Asked again
-    /// while it runs, it runs once more right after.
-    func run(_ engine: Engine) {
+    /// while it runs, it runs once more right after. `whole`: an IMAP
+    /// account reads every folder, not only the inbox IDLE watches.
+    func run(_ engine: Engine, whole: Bool = false) {
         let account = engine.account
+        let imap = whole ? engine.sync as? MailIMAPAccount : nil
         guard running.insert(account).inserted else {
+            // For the run after this one.
+            if let imap { Task { await imap.sweepSoon() } }
             again.insert(account)
             return
         }
@@ -428,11 +462,14 @@ final class MailCenter: ObservableObject {
         syncing[account] = Task.detached(priority: .utility) { [weak self] in
             var failed: Error?
             var news = false
+            await imap?.sweepSoon()
             do { news = try await sync.sync() } catch { failed = error }
             if failed as? MailTrouble != .signedOut {
-                // What was waiting to go out changes lists when it goes, or gives up.
-                if store.pendingOps > 0 { news = true }
+                // What was waiting to go out changes lists when it goes, or
+                // gives up; one still waiting (Send Later, a retry) doesn't.
+                let waiting = store.opSeqs
                 do { try await MailOps.flush(store, provider: provider) } catch { failed = failed ?? error }
+                if !waiting.isEmpty, store.pending(waiting).count < waiting.count { news = true }
             }
             let came = news, trouble = failed
             await MainActor.run { self?.ran(engine, news: came, failed: trouble) }
@@ -486,6 +523,7 @@ final class MailCenter: ObservableObject {
         if news || !same || !recent { status[account] = now }
         if news {
             wake(engine)
+            keepAgent()
             note()
             skip(engine)
             sense(engine)
@@ -653,17 +691,9 @@ final class MailCenter: ObservableObject {
     func act(_ kind: MailOp.Kind, thread: String, account: String, label: String = "", after: TimeInterval = 0) -> Int64? {
         guard let engine = engines[account] else { return nil }
         let seq = MailOps.act(kind, thread: thread, label: label, after: after, in: engine.store)
-        note()
         // A mail going out with a read status: the site asked once it went (readsDue).
         if kind == .send { readsSoon[account] = Date().addingTimeInterval(after + 2) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + after + 0.5) { [weak self] in
-            guard let self, let engine = engines[account] else { return }
-            Task {
-                try? await MailOps.flush(engine.store, provider: engine.provider)
-                if (try? await engine.sync.countLabels(now: Date())) == true { MailLabels.shared.reload() }
-            }
-            _ = self
-        }
+        acted(account, after: after)
         return seq
     }
 
@@ -707,12 +737,15 @@ final class MailCenter: ObservableObject {
     /// codes read it.
     func recent(minutes: Double) -> [Mailed] {
         let since = Date().addingTimeInterval(-minutes * 60)
+        // By the stores' read-only looks: a box waiting for a code never
+        // waits behind a sync's writes.
         return engines.values.flatMap { engine in
-            engine.store.inbound(since: since).map {
+            let store = engine.store.off
+            return store.inbound(since: since).map {
                 Mailed(from: $0.from.name, address: $0.from.address, subject: $0.subject, text: $0.text ?? $0.snippet, at: $0.date,
                        thread: $0.thread, account: engine.account, html: $0.html, unread: $0.labels.contains("UNREAD"),
                        junk: $0.labels.contains("SPAM") || $0.labels.contains("TRASH"),
-                       message: $0.id, read: engine.store.code(message: $0.id))
+                       message: $0.id, read: store.code(message: $0.id))
             }
         }
     }
@@ -772,11 +805,12 @@ final class MailCenter: ObservableObject {
     /// How many need you, and the Dock's badge, counted a beat after the
     /// stores change; notifications whose mail was dealt with go.
     func recount() {
-        let span = MainBudget.begin("mail.recount"); defer { span?.end() }
         guard !counting else { return }
         counting = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self else { return }
+            // Measured where the counting is done, not where it is asked for.
+            let span = MainBudget.begin("mail.recount"); defer { span?.end() }
             counting = false
             var count = 0, unreadNeeds = 0
             if connected {

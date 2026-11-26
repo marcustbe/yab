@@ -342,10 +342,12 @@ public struct MailEvent: Equatable {
         return MailEvent(title: title(subject), start: date.start, end: end, allDay: date.allDay, people: guests, place: place)
     }
 
+    private static let replyPrefix = try! NSRegularExpression(pattern: #"^\s*(re|fwd?|aw|wg|sv|tr)\s*(\[\d+\])?\s*:\s*"#, options: [.caseInsensitive])
+
     /// A subject as an event's title: without "Re:", "Fwd:" and the like.
     public static func title(_ subject: String) -> String {
         var text = subject.trimmingCharacters(in: .whitespaces)
-        let prefix = try! NSRegularExpression(pattern: #"^\s*(re|fwd?|aw|wg|sv|tr)\s*(\[\d+\])?\s*:\s*"#, options: [.caseInsensitive])
+        let prefix = replyPrefix
         while let match = prefix.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) {
             text = (text as NSString).substring(from: NSMaxRange(match.range))
         }

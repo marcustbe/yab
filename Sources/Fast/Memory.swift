@@ -216,7 +216,7 @@ enum Memory {
             body += "\n" + mailMark + "\n"
         }
         guard body.utf8.count <= fileLimit else { return "\(relative(url)) is full, tidy it with replacing" }
-        let others = files().filter { $0 != relative(url) }.reduce(0) { $0 + ((try? Data(contentsOf: folder.appendingPathComponent($1)).count) ?? 0) }
+        let others = files().filter { $0 != relative(url) }.reduce(0) { $0 + size(of: $1) }
         guard others + body.utf8.count <= totalLimit else { return "memory is full" }
         do {
             try body.write(to: url, atomically: true, encoding: .utf8)
@@ -224,6 +224,12 @@ enum Memory {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    /// A page's size on disk, by its path inside the folder, without
+    /// reading it.
+    static func size(of path: String) -> Int {
+        (try? folder.appendingPathComponent(path).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
     }
 
     private static func title(_ url: URL) -> String {
@@ -417,34 +423,78 @@ enum Memory {
         let score: Double
     }
 
+    typealias Chunk = (file: String, line: Int, text: String, stems: [String: Int], length: Int)
+
+    /// Each page's paragraphs as search last cut them, by path and whether
+    /// mail's are in, kept while the page's date and size stay the same.
+    private struct Cut {
+        let date: Date?
+        let size: Int
+        let chunks: [Chunk]
+    }
+    private static var cuts: [String: Cut] = [:]
+    private static let cutting = NSLock()
+
+    /// A page's paragraphs, each with where it starts: cut again only when
+    /// the page changed since.
+    private static func chunks(_ path: String, mail: Bool, keeping kept: inout [String: Cut]) -> [Chunk] {
+        let url = folder.appendingPathComponent(path)
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let key = (mail ? "m:" : "-:") + path
+        let (date, size) = (values?.contentModificationDate, values?.fileSize ?? -1)
+        if let cut = cutting.withLock({ cuts[key] }), cut.date == date, cut.size == size {
+            kept[key] = cut
+            return cut.chunks
+        }
+        let found = cut(path, mail: mail)
+        kept[key] = Cut(date: date, size: size, chunks: found)
+        return found
+    }
+
     static func search(_ queries: [String], limit: Int = 8, mail: Bool = true) -> [Hit] {
         // Paragraphs, each with where it starts.
-        var chunks: [(file: String, line: Int, text: String, stems: [String: Int], length: Int)] = []
+        var chunks: [Chunk] = []
+        var kept: [String: Cut] = [:]
         // A chat project's page is told only to the chats in it (Agents.brief).
         for path in files() where path != "TAXONOMY.md" && !projectPage(path) {
-            guard let read = try? String(contentsOf: folder.appendingPathComponent(path), encoding: .utf8),
-                  let body = seen(path, read, mail: mail) else { continue }
-            var start = 1
-            var current: [String] = []
-            func flush(_ at: Int) {
-                let text = current.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    let stems = words(text).map(stem)
-                    chunks.append((path, start, text, Dictionary(stems.map { ($0, 1) }, uniquingKeysWith: +), stems.count))
-                }
-                current = []
-                start = at
-            }
-            for (n, line) in body.components(separatedBy: "\n").enumerated() {
-                // A heading or a blank line ends a paragraph; so does a list
-                // item, each of which is a note of its own.
-                if line.trimmingCharacters(in: .whitespaces).isEmpty || line.hasPrefix("#") || line.hasPrefix("- ") {
-                    flush(n + 1)
-                }
-                if !line.trimmingCharacters(in: .whitespaces).isEmpty, !line.hasPrefix("<!--") { current.append(line) }
-            }
-            flush(0)
+            chunks += Self.chunks(path, mail: mail, keeping: &kept)
         }
+        // Pages gone since are let go; the other side's (mail or not) stay.
+        cutting.withLock {
+            let side = mail ? "m:" : "-:"
+            cuts = cuts.filter { !$0.key.hasPrefix(side) }.merging(kept) { $1 }
+        }
+        return rank(chunks, queries, limit: limit)
+    }
+
+    private static func cut(_ path: String, mail: Bool) -> [Chunk] {
+        var chunks: [Chunk] = []
+        guard let read = try? String(contentsOf: folder.appendingPathComponent(path), encoding: .utf8),
+              let body = seen(path, read, mail: mail) else { return [] }
+        var start = 1
+        var current: [String] = []
+        func flush(_ at: Int) {
+            let text = current.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                let stems = words(text).map(stem)
+                chunks.append((path, start, text, Dictionary(stems.map { ($0, 1) }, uniquingKeysWith: +), stems.count))
+            }
+            current = []
+            start = at
+        }
+        for (n, line) in body.components(separatedBy: "\n").enumerated() {
+            // A heading or a blank line ends a paragraph; so does a list
+            // item, each of which is a note of its own.
+            if line.trimmingCharacters(in: .whitespaces).isEmpty || line.hasPrefix("#") || line.hasPrefix("- ") {
+                flush(n + 1)
+            }
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty, !line.hasPrefix("<!--") { current.append(line) }
+        }
+        flush(0)
+        return chunks
+    }
+
+    private static func rank(_ chunks: [Chunk], _ queries: [String], limit: Int) -> [Hit] {
         guard !chunks.isEmpty else { return [] }
         let count = Double(chunks.count)
         let average = max(1, Double(chunks.reduce(0) { $0 + $1.length }) / count)

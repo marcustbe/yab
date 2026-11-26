@@ -18,7 +18,9 @@ enum ChatLook {
     /// field and what stands over it (the choices, a page's ideas) deeper,
     /// 20 in, as Messages' field stands in from its bubbles.
     static let turnsInset: CGFloat = 12
-    static let fieldInset: CGFloat = 20
+    /// The field in from the column's sides as far as from its foot, as
+    /// Ghost's composer is: it fills the column (Yap).
+    static let fieldInset: CGFloat = 10
     /// The column's width now: the window's, as dragged (Browser.chatWidth),
     /// less in a room too narrow for it (fit).
     @MainActor static var width: CGFloat { fit(dragged) }
@@ -46,6 +48,10 @@ extension Browser {
     /// The chat's column is on the window's left: the tabs' column is on
     /// the right, and the two stand on either side of the page.
     var chatLeads: Bool { flank == .right }
+    /// The page edge to edge (no backdrop): the column is flush against
+    /// it and the window's edges, on the window's own ground, as the tabs'
+    /// column is, not a card in from them.
+    var chatFlush: Bool { prefs.backdrop == .none }
 
     /// A question about what is on screen belongs to Peek while it is up.
     var chatPage: Tab? { peekFront.page ?? active }
@@ -395,7 +401,10 @@ extension Browser {
             chatRestoration = ChatRestoration(in: chatColumnView?.window ?? BrowserWindows.shared.window(for: self),
                                               page: chatPage?.id, field: fieldShowing)
         }
-        let pace: Reshape.Pace = open ? .arrive : .depart
+        // Away on the arriving curve too, as ⌘S puts the tabs' column
+        // away: the leaving one starts slow, and ⌘E seemed not to answer
+        // at once (Yap, 2026-11-25).
+        let pace: Reshape.Pace = .arrive
         chatMoving = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [self] in
             guard chatMovement.isCurrent(move) else { return }
@@ -554,6 +563,7 @@ private struct ChatColumnRoot: View {
             }
         }
             .padding(look.leading ? .trailing : .leading, Backdrop.inset)
+            // Flush, its air on the page's side stays the edge's to drag.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: look.leading ? .leading : .trailing)
             // A hosting view of its own is told the title bar's height as
             // safe area: with the tabs in the sidebar the column's top is
@@ -675,7 +685,7 @@ final class ChatColumnView: NSView {
         layer.opacity = now ? 1 : 0
         CATransaction.commit()
         guard let was else { return }
-        let pace: Reshape.Pace = now ? .arrive : .depart
+        let pace: Reshape.Pace = .arrive // both ways, as moveChat (Yap)
         guard !still else {
             // With less motion it fades, where it is.
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -716,10 +726,10 @@ final class ChatColumnView: NSView {
 
 // MARK: - what it shows
 
-/// The chat in the column, kept current: a live session looked at ten
-/// times a second while it works (its words come a token at a time, and
-/// nothing redraws for each), a kept one as the store has it. Published
-/// only when something changed.
+/// The chat in the column, kept current: a live session looked at on each
+/// step and, while its words stream, up to ten times a second
+/// (Agents.streamed), a kept one as the store has it. Published only when
+/// something changed.
 @MainActor
 final class ChatFeed: ObservableObject {
     /// How many times the column's body was worked out, for `bench pace`.
@@ -730,14 +740,17 @@ final class ChatFeed: ObservableObject {
     /// field's place while the column shows it.
     @Published private(set) var permit: AgentPermit?
     private(set) var id: String?
-    private var timer: Timer?
     private var watching: AnyCancellable?
+    private var words: AnyCancellable?
     private var mark = ""
 
     init() {
         // Something noted, a step, a state: looked at once, a beat later.
         watching = Agents.shared.objectWillChange.merge(with: Chats.shared.objectWillChange)
             .sink { [weak self] _ in DispatchQueue.main.async { self?.look() } }
+        // Its words as they stream, ten times a second at most (Agents.streamed).
+        words = Agents.shared.streamed
+            .sink { [weak self] id in if id == self?.id { self?.look() } }
     }
 
     func follow(_ id: String?) {
@@ -747,14 +760,8 @@ final class ChatFeed: ObservableObject {
         look()
     }
 
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-    }
-
     /// The column went away: what its chat asks goes back to the page.
     func leave() {
-        stop()
         id = nil
         if Agents.shared.columnChat != nil { Agents.shared.columnChat = nil }
     }
@@ -764,13 +771,6 @@ final class ChatFeed: ObservableObject {
         let isLive = session?.state.live == true
         if live != isLive { live = isLive }
         if permit != session?.permit { permit = session?.permit }
-        if isLive, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.look() }
-            }
-        } else if !isLive {
-            stop()
-        }
         let now: String
         if let session {
             // Your words sent and not yet heard back count too: they stand in the chat at once.
@@ -1038,7 +1038,7 @@ struct ChatColumn: View {
         }
         .foregroundStyle(Palette.ink)
         .frame(width: width, alignment: .top)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.surface, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: browser.chatFlush ? 0 : Radius.surface, style: .continuous))
         .background { ChatColumnGround(browser: browser) }
         // Its edge, in the air between it and the page: dragged as a split's.
         .overlay(alignment: browser.chatLeads ? .trailing : .leading) {
@@ -1133,6 +1133,8 @@ struct ChatPane: View {
     /// How tall the field stands, with what stands over it, floating over
     /// the turns' foot (ChatTranscript.foot).
     @State private var foot: CGFloat = 0
+    /// The pane's height, for the face to wait in its middle.
+    @State private var tall: CGFloat = 0
     /// A question's choices over the field: which is lit, picked, put away.
     @ObservedObject private var choices = ChatChoosing.shared
     @Environment(\.accessibilityReduceMotion) private var still
@@ -1163,9 +1165,9 @@ struct ChatPane: View {
                     if let chat = feed.chat {
                         ChatTranscript(browser: browser, chat: chat, live: feed.live, away: $away, foot: foot)
                     } else {
-                        ChatSuggestions(browser: browser)
-                            .padding(.top, ChatHead.height)
-                            .padding(.bottom, foot)
+                        // Yap: no suggestions over the field, the face alone
+                        // in the middle (ChatHead.centered).
+                        Color.clear
                     }
                 }
                 .frame(maxHeight: .infinity)
@@ -1225,13 +1227,16 @@ struct ChatPane: View {
             ChatHead(browser: browser, chat: feed.chat, history: false,
                      live: feed.live, asking: feed.chat.flatMap { ChatColumn.asking($0, browser: browser) },
                      asks: feed.chat != nil && feed.permit != nil, width: width,
-                     info: info && feed.chat != nil, away: away && feed.chat != nil && !info, more: more, openInfo: toggleInfo)
+                     info: info && feed.chat != nil, away: away && feed.chat != nil && !info, more: more, openInfo: toggleInfo,
+                     centered: feed.chat == nil ? max(0, (tall - foot) / 2 - ChatHead.top - ChatHead.face / 2) : 0)
                 .animation(still ? nil : Motion.chatIn, value: away)
+                .animation(still ? nil : Motion.chatIn, value: feed.chat == nil)
         }
         .coordinateSpace(.named(Self.space))
         .foregroundStyle(Palette.ink)
         .frame(width: width, alignment: .top)
         .frame(maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         // Its own hosting view: no title bar's safe area (ChatZoomStage).
         .ignoresSafeArea()
         // Its own hosting view takes a drop over the chat; the column shows where it lands.
@@ -1288,6 +1293,9 @@ struct ChatHead: View {
     var openInfo: () -> Void = {}
     /// The way to the kept chats on its left.
     var chats = true
+    /// How far the face stands down from the head, in the column's middle
+    /// while the chat is empty (Yap).
+    var centered: CGFloat = 0
     @ObservedObject private var keptChats = Chats.shared
 
     /// New answers in the other chats, as the iPhone counts them.
@@ -1343,77 +1351,55 @@ struct ChatHead: View {
     private var conversation: some View {
         let project = self.project
         return ZStack(alignment: .top) {
+            // Yap: plain doors as the tabs' column has them, level with its
+            // lights: the chats kept on the left, and on the right the
+            // column's own mark, flipped, putting it away as ⌘E does.
             HStack(spacing: 0) {
-                // The chats kept, by their own mark; on the chat's own
-                // screen, the way back to its turns.
                 if chats || info {
-                    // A round button with the chats' clock, as the Mac's
-                    // column has it; a dot on it for new answers in the
-                    // others. Not the iPhone's ‹ with a count: here it is a
-                    // place of its own, not the screen before.
                     let fresh = !info && unread > 0 && project == nil
-                    Button {
+                    Door(icon: info || project != nil ? "chevron.left" : "clock",
+                         help: info ? "Back to the Chat" : project?.name ?? "Your Chats") {
                         if info { openInfo() } else if let project { browser.openProject(project.id) } else { browser.chatHistory = true }
-                    } label: { Symbol(info || project != nil ? "chevron.left" : "clock", size: 15) }
-                        .buttonStyle(.yab(.glass, Self.button, icon: .round))
-                        // A click, not Tab: the chat came in with this the
-                        // first key view of its own hosting view, and the
-                        // system's focus ring stood around it.
-                        .focusable(false)
-                        .overlay(alignment: .topTrailing) {
-                            if fresh {
-                                Circle()
-                                    .fill(Color.accentColor)
-                                    .frame(width: 7, height: 7)
-                                    .padding(3) // design: the 7pt dot sits on the 36pt button's outer curve
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if fresh {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 6, height: 6)
+                                .padding(2) // design: on the door's corner
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
-                        .accessibilityLabel(info ? "Back to the Chat" : project.map { "Back to " + $0.name } ?? "Your Chats")
-                        .accessibilityValue(fresh ? "Unread messages" : "")
-                        .keyTip(info ? "Back to the Chat" : project?.name ?? "Your Chats")
+                    }
+                    .accessibilityLabel(info ? "Back to the Chat" : project.map { "Back to " + $0.name } ?? "Your Chats")
+                    .accessibilityValue(fresh ? "Unread messages" : "")
                 }
                 Spacer(minLength: 0)
-                // Everything else the head did, and more, in one menu.
-                if let more {
-                    Button { more.open.toggle() } label: { Symbol("ellipsis", size: 15) }
-                        .buttonStyle(.yab(.glass, Self.button, icon: .round))
-                        .focusable(false)
-                        .background(ClickZone(away: more.away))
-                        .keyTip("More")
+                Door(icon: "sidebar.right", help: "Hide Chat", shortcut: "Hide Chat") {
+                    browser.moveChat(open: false)
                 }
-                // Away with the column, as Hide Chat in the menu.
-                Button { browser.moveChat(open: false) } label: { Symbol("xmark", size: 15) }
-                    .buttonStyle(.yab(.glass, Self.button, icon: .round))
-                    .focusable(false)
-                    .padding(.leading, 6)
-                    .accessibilityLabel("Hide Chat")
-                    .keyTip("Hide Chat", keys: Keymap.shared.keys(.closeChat)?.text)
+                .accessibilityLabel("Hide Chat")
             }
-            .padding(.horizontal, 12)
-            // design: the buttons stand level with the face's middle at rest
-            .padding(.top, Self.top + (Self.face - Self.button.height) / 2)
-            // and stay there as the face shrinks under them: only the face
-            // and the name go up with the turns.
-            // Who you talk to: a click on the face or the name opens the
-            // chat's own screen, the face growing out of the head into it.
-            VStack(spacing: 0) {
-                // Laid out once, the screen's size, and only scaled: growing
-                // into the screen lays nothing out again for each frame.
-                ChatFace(chat: chat, live: live, asking: asking != nil || asks, project: project)
-                    .scaleEffect(info ? 1 : (away ? Self.faceAway : Self.face) / Self.faceInfo, anchor: .top)
-                    .frame(height: Self.face - Self.overlap, alignment: .top)
-                    .zIndex(1)
-                ChatName(browser: browser, chat: chat, live: live, asking: asking != nil || asks, most: room)
-                    .offset(y: away ? -Self.lift : 0)
-                    .opacity(info ? 0 : 1)
-                    .allowsHitTesting(!info)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { if chat != nil, !info { openInfo() } }
-            // On its own screen the face stands under the buttons, not between them.
-            .padding(.top, Self.top + (info ? Self.drop : 0))
+            .environment(\.doorSize, .header)
+            // A gray let through, not the opaque hover that read as white.
+            .environment(\.doorHover, Palette.ink.opacity(0.08))
+            // As far in from the side as from the top (2026-11-25).
+            .padding(.horizontal, (Metrics.strip - Door.Size.header.side) / 2)
+            .padding(.top, (Metrics.strip - Door.Size.header.side) / 2)
+            // Who you talk to, on its own: no glass and no name under it.
+            // A click on it opens the chat's own screen, the face growing
+            // into its middle. With nothing asked yet it waits in the
+            // column's middle, and goes up here as the chat begins.
+            ChatFace(chat: chat, live: live, asking: asking != nil || asks, project: project)
+                .scaleEffect(info ? 1 : (away ? Self.faceAway : centered > 0 ? Self.faceCentered : Self.face) / Self.faceInfo, anchor: .top)
+                .frame(width: Self.face, height: Self.face, alignment: .top)
+                // Waiting in an empty chat's middle it is faint, a mark
+                // rather than a figure (2026-11-25).
+                .opacity(centered > 0 && !info ? Self.waitingInk : 1)
+                .contentShape(Rectangle())
+                .onTapGesture { if chat != nil, !info { openInfo() } }
+                .padding(.top, Self.top + (info ? Self.drop : 0))
+                .offset(y: info ? 0 : centered)
         }
         .frame(height: Self.height, alignment: .top)
     }
@@ -1484,7 +1470,8 @@ struct ChatHead: View {
         }
     }
 
-    static let top: CGFloat = 16
+    /// The face's middle level with the doors', the lights' row's (Yap).
+    static let top: CGFloat = (Metrics.strip - face) / 2
     /// How much of the column's ground the head's glass carries.
     static let tint: CGFloat = 0.7
     /// The head's round buttons, back, ⋯, and the chats' own.
@@ -1500,7 +1487,11 @@ struct ChatHead: View {
     static let overlap: CGFloat = 6
     static let name: CGFloat = 44
     static let bottom: CGFloat = 8
-    static let height: CGFloat = top + face - overlap + name + bottom
+    /// The face alone: no name under it any more (Yap).
+    static let height: CGFloat = top + face + bottom
+    /// The face waiting in an empty chat's middle.
+    static let faceCentered: CGFloat = 64
+    static let waitingInk: Double = 0.35
     static let listHeight: CGFloat = 60
     static let contentGap: CGFloat = 6
 }
@@ -1527,7 +1518,7 @@ private struct ChatFace: View {
         let act = latest
         Face(pose: pose(act, at: Date()), size: Self.ink, tint: Palette.ink)
             .frame(width: ChatHead.faceInfo, height: ChatHead.faceInfo)
-            .background { ChatHead.glass(Circle(), plain: reduceTransparency) }
+            // Yap: just the face, on nothing.
             // Drawn at the screen's size as the face is, and scaled with it:
             // 22 on the 44 of the head, out over its top right.
             .overlay(alignment: .topTrailing) {
@@ -1596,7 +1587,7 @@ private struct ChatName: View {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ChatPane.space)) } action: { frame in
                         ChatZoom.heads[ChatCards.newChat] = frame
                     }
-                ChatModelLine(browser: browser, chat: nil)
+                // The model is picked under the field now (ChatFootRow).
             }
             .padding(.horizontal, 16)
             .frame(minWidth: min(Self.least, most), minHeight: ChatHead.name)
@@ -2519,11 +2510,24 @@ private struct ChatColumnGround: View {
     /// How much of the page's ground lies over the look.
     static let veil: CGFloat = 0.55
 
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
-        if browser.prefs.backdrop != .none {
-            shape.fill(Palette.ground.opacity(Self.veil))
-                .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 1)) // design: the column is a see-through surface on the look, not a card
+        if browser.chatFlush {
+            // The window's own ground, as under the tabs' column, and the
+            // same hairline against the page (ContentView).
+            Color.clear
+                .overlay(alignment: browser.chatLeads ? .trailing : .leading) {
+                    Rectangle()
+                        .fill(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.1))
+                        .frame(width: 1 / displayScale)
+                }
+                .ignoresSafeArea()
+        } else if browser.prefs.backdrop != .none {
+            // Rounded, the page a card on the look: the column stands on the
+            // look as the tabs' column does, with no ground of its own (Yap).
+            Color.clear
         } else {
             HUD.plate(Radius.surface, surface: .page)
         }

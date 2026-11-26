@@ -88,22 +88,24 @@ enum ChromiumConsent {
             return true
         }
         pending[token] = Pending(client: client, question: question.id, ask: ask)
+        let expiry = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(120))
+            guard !Task.isCancelled, let old = pending[token], old.client === client else { return }
+            Questions.shared.withdraw(old.question)
+        }
         Task { @MainActor in
             let accepted: Bool
             if let handler { accepted = await handler(ask) }
             else { accepted = await Questions.shared.ask(question) }
             guard let old = pending[token], old.client === client else { return }
             pending[token] = nil
+            // Answered: its time limit need not sleep on.
+            expiry.cancel()
             guard ChromiumProcess.shared.isCurrent(client) else { return }
             _ = try? await client.request("extension.consent.reply", params: reply(ask, accept: accepted))
             if accepted, ask.operation == "permissions", #available(macOS 15.4, *) {
                 ChromiumExtensions.grantChanged(profile: ask.profile, id: ask.extensionID)
             }
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(120))
-            guard let old = pending[token], old.client === client else { return }
-            Questions.shared.withdraw(old.question)
         }
         return true
     }

@@ -515,14 +515,8 @@ final class ColumnCell: NSHostingView<AnyView> {
         layer.opacity = 0
         let fade = ColumnMotion.animation("opacity", ColumnMotion.leave, from: 1, to: 0)
         layer.add(fade, forKey: "column.leave.fade")
-        // And gives a little, 0.96 about its middle (a view's layer hangs
-        // from its corner).
-        let size = layer.bounds.size
-        let smaller = CATransform3DConcat(CATransform3DMakeScale(0.96, 0.96, 1),
-                                          CATransform3DMakeTranslation(size.width * 0.02, size.height * 0.02, 0))
-        let give = ColumnMotion.animation("transform", ColumnMotion.leave, from: NSValue(caTransform3D: layer.transform),
-                                          to: NSValue(caTransform3D: CATransform3DConcat(smaller, layer.transform)))
-        layer.add(give, forKey: "column.leave.give")
+        // Yap: a fade alone, no shrinking: the row giving way as it went
+        // read as more motion than closing a tab needs.
         CATransaction.commit()
         // A stalled transaction must not keep an unowned host and its
         // title attached. A late completion cannot recycle the cell twice.

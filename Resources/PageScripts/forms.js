@@ -150,10 +150,12 @@
   // Microsoft, Apple, has no password box yet, and pair() finds nothing.
   // A box that says it holds the account name, with no password box on
   // the page, is that step. A form with more to fill in than a name is a
-  // sign-up or a checkout, and is left alone.
-  function lone(el) {
+  // sign-up or a checkout, and is left alone. A caller that already
+  // paired the caret's box passes what it found, so the page's boxes are
+  // not looked through twice.
+  function lone(el, paired) {
     if (!el || (el.tagName || '').toLowerCase() !== 'input') return null;
-    if (pair()) return null;
+    if (arguments.length > 1 ? paired : pair()) return null;
     var kind = (el.type || 'text').toLowerCase();
     if (kind !== 'text' && kind !== 'email' && kind !== 'tel') return null;
     var r = el.getBoundingClientRect();
@@ -390,7 +392,7 @@
     autoFill: function (user, password, expectedDocument, expectedField) {
       if (autoDocument !== expectedDocument) return false;
       var both = pair(), el = inside(document.activeElement);
-      var box = both && (el === both.user || el === both.pass) ? el : lone(el);
+      var box = both && (el === both.user || el === both.pass) ? el : lone(el, both);
       if (!automatic(box, both) || fieldIdentity(box, both) !== expectedField) return false;
       // The account can have changed while Touch ID was on screen.
       var account = both ? ((both.user && both.user.value) || pageAccount(both.pass)) : '';
@@ -407,7 +409,7 @@
       var both = pair();
       if (!both) {
         // The name step: the name now, the password on the next page.
-        var name = lone(inside(document.activeElement));
+        var name = lone(inside(document.activeElement), null);
         if (!name) return false;
         put(name, user);
         return true;
@@ -818,7 +820,11 @@
   var grounded = null, dark = null;
   // What was said last, and where the caret was then: a scroll's frame
   // that would say the same again says nothing.
-  var said = null, saidAt = undefined, hung = true, saidBox = false;
+  // A keystroke that changed nothing said ('typed') says nothing either,
+  // unless the page went to another address or came back from the
+  // back-forward cache since: Yab forgets the caret on a commit.
+  var said = null, saidAt = undefined, hung = true, saidBox = false, saidHref = '';
+  window.addEventListener('pageshow', function (e) { if (e.persisted) said = null; });
   function caret(scrolled) {
     var el = inside(document.activeElement);
     learn(el);
@@ -827,7 +833,7 @@
     var rect = null;
     var typed = '';
     var secret = false, empty = true;
-    var box = both && el && (el === both.user || el === both.pass) ? el : lone(el);
+    var box = both && el && (el === both.user || el === both.pass) ? el : lone(el, both);
     // A frame speaks of its sign-in boxes alone, and of the caret
     // leaving one.
     if (framed && !box && !saidBox) return;
@@ -908,7 +914,9 @@
     hung = !!rect;
     var words = JSON.stringify(message);
     if (scrolled === true && words === said) return;
+    if (scrolled === 'typed' && words === said && saidHref === location.href) return;
     said = words;
+    saidHref = location.href;
     window.webkit.messageHandlers.yabForms.postMessage(message);
   }
 
@@ -924,11 +932,14 @@
 
   // The box moves when the page scrolls or the window changes size, and
   // whatever hangs from it has to move too. Once a frame at most.
-  var moving = false;
+  var moving = false, movingQuiet = false;
   function moved(scrolled) {
-    if (moving) return;
+    var quiet = scrolled === true ? true : scrolled === 'typed' ? 'typed' : false;
+    // A keystroke waiting must not swallow a resize that has to speak.
+    if (moving) { if (movingQuiet === 'typed' && quiet === false) movingQuiet = false; return; }
     moving = true;
-    requestAnimationFrame(function () { moving = false; caret(scrolled === true); });
+    movingQuiet = quiet;
+    requestAnimationFrame(function () { moving = false; caret(movingQuiet); });
   }
   window.addEventListener('scroll', function () {
     // Nothing hangs from a box and the caret is where it was: a scroll
@@ -953,7 +964,7 @@
       if (/^[A-Za-z0-9]{4,10}$/.test(text) && (!request.digits || text.length === request.digits)) {
         window.webkit.messageHandlers.yabForms.postMessage({ kind: 'codeAccepted', text: text });
       }
-    } else moved();
+    } else moved('typed');
   }, true);
 
   // A paste counts only after the page accepted it in a verification field.

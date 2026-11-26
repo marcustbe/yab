@@ -327,17 +327,19 @@ final class EngineStorageCarry {
         final class Once { var answered = false }
         let once = Once()
         return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            Task { @MainActor in
-                let said = await task.value
-                guard !once.answered else { return }
-                once.answered = true
-                done.resume(returning: said)
-            }
-            Task { @MainActor in
+            let timer = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
                 guard !once.answered else { return }
                 once.answered = true
                 done.resume(returning: false)
+            }
+            Task { @MainActor in
+                let said = await task.value
+                // The time's sleep ends with the work, not left to run out.
+                timer.cancel()
+                guard !once.answered else { return }
+                once.answered = true
+                done.resume(returning: said)
             }
         }
     }
@@ -435,6 +437,7 @@ final class ChromiumHiddenPage {
     init(core: YabCoreClient, profile: String, url: String = "about:blank") async throws {
         self.core = core
         tab = try await core.createTab(profile: profile, url: url)
+        if ChromiumProcess.shared.isCurrent(core) { ChromiumProcess.shared.ownHelper(tab) }
         _ = try await core.request("tab.visible", params: ["tab": .string(tab), "visible": .bool(false)])
         _ = try await core.request("scripts.install", params: ["tab": .string(tab), "scripts": .array([]), "relays": .object([:])])
     }
@@ -443,7 +446,7 @@ final class ChromiumHiddenPage {
     func show(where wanted: @escaping (URL) -> Bool, load: (YabCoreClient, String) async throws -> Void) async throws {
         frame = nil
         try await load(core, tab)
-        let until = Date().addingTimeInterval(EngineStorageCarry.wait)
+        let started = Date(), until = started.addingTimeInterval(EngineStorageCarry.wait)
         while Date() < until {
             let state = try await core.request("scripts.status", params: ["tab": .string(tab)])
             if case .array(let contexts) = state["contexts"],
@@ -454,7 +457,9 @@ final class ChromiumHiddenPage {
                 frame = found["token"]
                 return
             }
-            try await Task.sleep(nanoseconds: 15_000_000)
+            // Every look is a round trip with every context: often at first,
+            // when the document is due, less once it is late.
+            try await Task.sleep(nanoseconds: Date().timeIntervalSince(started) < 0.5 ? 15_000_000 : 60_000_000)
         }
         throw EngineStorageError.noDocument
     }
@@ -468,6 +473,7 @@ final class ChromiumHiddenPage {
 
     func close() {
         let core = core, tab = tab
+        ChromiumProcess.shared.releaseHelper(tab)
         Task { try? await core.closeTab(tab) }
     }
 }

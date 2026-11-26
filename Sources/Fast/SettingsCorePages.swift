@@ -288,6 +288,8 @@ struct AppearancePage: View {
             .settingsAnchor("sidebar")
             SettingsSwitch("Show sidebar button", isOn: $prefs.sidebarButton)
                 .settingsAnchor("sidebar-button")
+            SidebarSpeedRow()
+                .settingsAnchor("sidebar-speed")
             MenuRow("Tab icons", options: [("Letters", Glyph.letters), ("Site icons", Glyph.icons)], selection: $prefs.glyph)
                 .settingsAnchor("tab-icons")
             MenuRow("Spaces", options: [("Emoji", false), ("Dots", true)], selection: $prefs.spaceDots)
@@ -1157,5 +1159,28 @@ private struct BringInFoot: View {
                     .settingsAnchor("bring-in")
             }
         }
+    }
+}
+
+/// How fast the tabs' column and the chat's slide in and out (⌘S, ⌘E),
+/// slower to the left, faster to the right (Reshape.speed, Yap).
+private struct SidebarSpeedRow: View {
+    @AppStorage(Reshape.speedKey, store: Store.settings) private var speed: Double = 1
+
+    var body: some View {
+        SettingsRow("Sidebar speed", detail: "How fast the sidebars slide in and out.") {
+            HStack(spacing: 8) {
+                Text("Slower").font(.system(size: 11)).foregroundStyle(.secondary)
+                Slider(value: Binding(get: { speed <= 0 ? 1 : speed },
+                                      set: { speed = ($0 * 10).rounded() / 10 }),
+                       in: Reshape.speeds)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .frame(width: 140)
+                    .accessibilityLabel("Sidebar speed")
+                Text("Faster").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu { Button("Reset") { speed = 1 } }
     }
 }

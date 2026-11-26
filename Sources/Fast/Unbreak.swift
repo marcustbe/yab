@@ -101,6 +101,14 @@ final class Unbreak {
         return whole.split(separator: "#", maxSplits: 1).first.map(String.init) ?? whole
     }
 
+    /// The tab closed: what was kept for it goes with it, unless a tab
+    /// that took its place goes by the same id.
+    func closed(_ tab: Tab) {
+        guard !Tab.every.contains(where: { $0 !== tab && $0.id == tab.id && !$0.gone }) else { return }
+        watches[tab.id] = nil
+        blockedOn[tab.id] = nil
+    }
+
     /// The blocker kept something from this tab's page.
     func blocked(_ tab: Tab, on url: URL?) {
         guard let page = Self.page(url), blockedOn[tab.id] != page else { return }

@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import WebKit
 import SyncKit
@@ -23,6 +24,7 @@ extension Bench {
         "app-status": { $0.handleAppStatus($1) },
         "app-serve": { $0.handleAppServe($1) },
         "app-import": { $0.handleAppImport($1) },
+        "app-bring": { $0.handleAppBring($1) },
         "app-quit": { $0.handleAppQuit($1) },
         "agent-run": { $0.handleAgentRun($1) },
         "agent-task": { $0.handleAgentTask($1) },
@@ -552,6 +554,68 @@ extension Bench {
             }
         }
     }
+
+    /// Yap (this fork): Settings › Bring In's whole import, every part of it,
+    /// from the shell, with no card to press. Only a development build, over
+    /// its owner-only socket; macOS still asks for the other browser's key.
+    func handleAppBring(_ c: AgentCall) {
+        let answer = c.answer
+        guard Store.development else { answer(["error": "app-bring is for development builds"]); return }
+        guard let name = c.request["source"] as? String,
+              let source = Chromium.installed().first(where: { $0.name.lowercased() == name.lowercased() }) else {
+            answer(["error": "no such browser; there are: \(Chromium.installed().map(\.name).joined(separator: ", "))"])
+            return
+        }
+        // "only": "history", to take the history again on its own.
+        if c.request["only"] as? String == "history" {
+            c.browser.takePlaces(from: source.authorizingImport()) { count in answer(["places": count]) }
+            return
+        }
+        // "only": "folders", "paths": [...]: extensions loaded from folders,
+        // added as Add Extension › A Folder does with Chromium on, so they run
+        // in Chromium tabs too; the WebKit-only copy ("local-…") goes.
+        if c.request["only"] as? String == "folders" {
+            guard #available(macOS 15.4, *), PageEngineFactory.chromiumEnabled else { answer(["error": "Chromium is off"]); return }
+            let paths = c.request["paths"] as? [String] ?? []
+            let extensions = Extensions.of(c.browser)
+            let native = ChromiumExtensions.of(c.browser)
+            native.joinList(signIn: extensions.signIn)
+            Task { @MainActor in
+                var added: [String] = [], failed: [String] = []
+                for path in paths {
+                    let url = URL(fileURLWithPath: path, isDirectory: true)
+                    do {
+                        let candidate = try await extensions.prepare(folder: url, chromium: native)
+                        defer { extensions.discard(candidate) }
+                        try await native.add(candidate, into: extensions)
+                        for old in extensions.installed where old.id.hasPrefix("local-") && old.source.map({ URL(fileURLWithPath: $0).standardizedFileURL == url.standardizedFileURL }) == true {
+                            extensions.remove(old.id)
+                        }
+                        added.append(candidate.id)
+                    } catch { failed.append("\(url.lastPathComponent): \(error.localizedDescription)") }
+                }
+                answer(["added": added, "failed": failed])
+            }
+            return
+        }
+        let bringing = Bringing()
+        Self.bringingNow = bringing
+        bringing.asSpaces = c.request["spaces"] as? Bool ?? false
+        bringing.chosen = source
+        var watch: AnyCancellable?
+        watch = bringing.$state.sink { state in
+            switch state {
+            case .done(let said): answer(["done": said]); watch?.cancel(); Self.bringingNow = nil
+            case .failed(let said): answer(["failed": said]); watch?.cancel(); Self.bringingNow = nil
+            default: break
+            }
+        }
+        bringing.bring(into: c.browser) { result in
+            if case .failed(let why) = result { answer(["error": why]); watch?.cancel(); Self.bringingNow = nil; return false }
+            return true
+        }
+    }
+    @MainActor static var bringingNow: Bringing?
 
     func handleAppQuit(_ c: AgentCall) {
         let request = c.request

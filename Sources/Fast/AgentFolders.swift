@@ -399,9 +399,9 @@ final class Folders: ObservableObject {
     /// with the folders' own rows, so the rows step aside for it as for a
     /// folder's (see `slots`).
     static let line = "line"
-    /// The rows the line takes: its own, and New Tab's under it, where
-    /// today's tabs start and a new one comes in.
-    static let lineRows = 2
+    /// The rows the line takes: its own. New Tab stands under today's
+    /// tabs, the last slot (Yap), not under the line.
+    static let lineRows = 1
     static let newTab = "new-tab"
 
     /// As in Arc, the line heads today's tabs whenever there are any, kept
@@ -979,7 +979,6 @@ final class Folders: ObservableObject {
                 slot += 1
             }
             made[Folders.line] = slot
-            made[Folders.newTab] = slot + 1
             slot += Folders.lineRows
             lined = true
         }
@@ -1063,9 +1062,10 @@ final class Folders: ObservableObject {
                 made[nest.key] = slot
                 slot += 1
             }
-            made[Folders.newTab] = slot
         }
         for nest in todayBlock { made[nest.key] = slot; slot += 1 }
+        // New Tab under all of it.
+        made[Folders.newTab] = slot
         return (tabs, made)
     }
 
@@ -1673,7 +1673,8 @@ final class Folders: ObservableObject {
     /// for each folder and each "N more", the line's two, less the tabs tucked
     /// away.
     var extra: Int {
-        folders.count - shutRows - tucked + (lined ? Folders.lineRows : 0) + places.values.filter { $0.more > 0 }.count
+        // The line and New Tab's row (now under today's) while lined.
+        folders.count - shutRows - tucked + (lined ? Folders.lineRows + 1 : 0) + places.values.filter { $0.more > 0 }.count
     }
 
     /// The empty folders of `empty` right in `parent` (nil: at the top of

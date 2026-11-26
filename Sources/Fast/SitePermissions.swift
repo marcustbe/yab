@@ -107,6 +107,25 @@ enum ChromiumPermissions {
     /// A setting Chromium holds, "<origin>|<kind>" to "allow" or "block".
     typealias Table = [String: String]
 
+    /// Bumped by every write to the settings, from any thread.
+    nonisolated static let generation = SettingsGeneration()
+    final class SettingsGeneration: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func bump() { lock.lock(); value &+= 1; lock.unlock() }
+        var current: Int { lock.lock(); defer { lock.unlock() }; return value }
+    }
+    private static var remembered: (generation: Int, table: Table)?
+    /// `wanted()`, read again only after the settings changed: each new
+    /// Chromium tab read and walked every key of the settings.
+    static func rememberedNow() -> Table {
+        let now = generation.current
+        if watching, let remembered, remembered.generation == now { return remembered.table }
+        let table = wanted()
+        remembered = (now, table)
+        return table
+    }
+
     /// Everything Yab remembers, as Chromium's settings name it.
     static func wanted(_ settings: [String: Any] = Store.settings.dictionaryRepresentation()) -> Table {
         var table: Table = [:]
@@ -168,7 +187,7 @@ enum ChromiumPermissions {
     /// one: a yes held by Yab alone left a call without them.
     static func goal(_ profile: String, remembered: Table? = nil,
                      visits: [(site: String, types: Set<PageCapture>)]? = nil) -> Table {
-        var table = remembered ?? wanted()
+        var table = remembered ?? rememberedNow()
         for visit in visits ?? Browser.visitGrants(profile: profile) {
             let url = SiteNotices.webKitOrigin(visit.site)
             var kinds: [String] = []
@@ -259,6 +278,7 @@ enum ChromiumPermissions {
         guard !watching else { return }
         watching = true
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: Store.settings, queue: nil) { _ in
+            generation.bump()
             DispatchQueue.main.async { MainActor.assumeIsolated { changed() } }
         }
     }
@@ -268,7 +288,7 @@ enum ChromiumPermissions {
         let work = DispatchWorkItem {
             MainActor.assumeIsolated {
                 guard let core = ChromiumProcess.shared.connectedClient, let open, open.client == ObjectIdentifier(core) else { return }
-                let remembered = wanted()
+                let remembered = rememberedNow()
                 let goals = Dictionary(uniqueKeysWithValues: open.profiles.map { ($0, goal($0, remembered: remembered)) })
                 guard goals != said else { return }
                 Task { @MainActor in

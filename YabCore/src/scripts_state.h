@@ -16,6 +16,11 @@ struct ScriptState {
   std::vector<std::string> frameOrder;
   NSArray* definitions = @[];
   NSDictionary* relays = @{};
+  // Per world, the relay names nothing answers (a plain receiver): their
+  // promise resolves in the page at once, with no reply round trip.
+  NSDictionary* quiet = @{};
+  // Waiting for this tab's DevTools agent (ScriptWithAgent): run when it attaches.
+  std::vector<std::function<void()>> agentWaiters;
   std::map<std::string, ScriptContext> contexts;
   std::set<std::string> sessions;
   // Child sessions Target.attachedToTarget announced whose ScriptAttach is

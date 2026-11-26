@@ -119,11 +119,22 @@ enum ExtensionNative {
     static func send(_ message: Any, to name: String, from extensionID: String,
                      owner: WKWebExtensionContext? = nil,
                      killed: (@Sendable () -> Void)? = nil) async throws -> Any? {
-        let program = try host(name, for: extensionID)
+        // Found once: each call read up to 17 browsers' manifest files.
+        // Found again after a call that failed, or a program gone.
+        let key = name + "\n" + extensionID
+        let program: URL
+        if let known = resolved[key], !stoppedByMacOS(name), FileManager.default.isExecutableFile(atPath: known.path) {
+            program = known
+        } else {
+            program = try host(name, for: extensionID)
+            resolved[key] = program
+        }
         let pipe = HostPipe(program: program, origin: "chrome-extension://\(extensionID)/", buffersReplies: true)
         pipe.killedAtLaunch = { bar(name); killed?() }
-        return try await send(message, using: pipe, owner: owner.map(ObjectIdentifier.init))
+        do { return try await send(message, using: pipe, owner: owner.map(ObjectIdentifier.init)) }
+        catch { resolved[key] = nil; throw error }
     }
+    @MainActor private static var resolved: [String: URL] = [:]
 
     /// A one-shot call owns its host until reply, context unload, cancellation,
     /// or its 30-second response budget. This is not an idle port timeout:
@@ -307,9 +318,12 @@ enum ExtensionNative {
             guard watcher == nil else { return }
             // WebKit sometimes updates isDisconnected without delivering
             // disconnectHandler. Observe that state even if no new host opens.
-            watcher = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            // Every few seconds, not every second: a manager's port stays
+            // open all session, and this woke Yab each second for it.
+            watcher = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
                 Task { @MainActor in stopOrphans() }
             }
+            watcher?.tolerance = 1
         }
         static func unwatchIfEmpty() {
             if pipes.isEmpty && requests.isEmpty {

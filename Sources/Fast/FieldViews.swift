@@ -663,25 +663,6 @@ struct FieldFoot: View {
                         .background(ClickZone(away: query.away))
                         // The menu stands where it is: glass over glass.
                         .opacity(query.choosingAbout && query.acting != nil ? 0 : 1)
-                    // Invite a Friend, beside it on the same glass: words,
-                    // not a badge (Invites.swift, Settings › Invite Friends).
-                    Button {
-                        browser.close()
-                        Command.invite.run(in: browser)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Symbol("brand.blobplus", size: 13)
-                            Text("Invite a Friend")
-                        }
-                    }
-                    .buttonStyle(FootButton(strong: true))
-                    .focusable(false)
-                    .padding(2)
-                    .background { FieldGlass(shape: Capsule()) }
-                    .fixedSize()
-                    .keyTip("Invite a Friend")
-                    .accessibilityLabel("Invite a Friend")
-                    .opacity(query.choosingAbout && query.acting != nil ? 0 : 1)
                 }
                 if let place {
                     // What is chosen is said on the same glass as the
@@ -1004,31 +985,15 @@ private struct EdgeScroll: ViewModifier {
             // while the thread still measures the scroll view itself and
             // the fade spans the whole card.
             .padding(.bottom, bottomInset)
-            // A soft edge, as macOS 26's under a bar: a row runs on under
-            // the foot's pills to the box's edge, fading and blurring as it
-            // goes, so the glass has something to bend and the words never
-            // compete with the pills'.
+            // Clean edges (Yap): a row scrolling up goes under the field
+            // and is gone at its hairline; one scrolling down is gone at
+            // the foot's top, or at the card's foot with no foot. No fade
+            // and no blur on the way ("they should just disappear").
             .mask {
                 VStack(spacing: 0) {
+                    Color.clear.frame(height: top)
                     Color.black
-                    if footed {
-                        LinearGradient(colors: [.black, .black.opacity(0.3)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: FieldFoot.room + 14) // design: from a little over the pills' tops to the box's foot
-                    } else {
-                        // No foot: a row scrolled past the card's foot fades
-                        // out at its edge instead of being cut there.
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 10)
-                    }
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if footed {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .mask(LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom))
-                        .frame(height: FieldFoot.room + 14)
-                        .allowsHitTesting(false)
+                    if footed { Color.clear.frame(height: FieldFoot.room - 2) } // design: just over the pills' tops
                 }
             }
     }

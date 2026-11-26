@@ -67,17 +67,7 @@ final class LinkCardLoad: NSObject, WKNavigationDelegate, WKUIDelegate {
         if remote != nil { return try await readRemote() }
         // Wait for a committed document, then read its rendered DOM, which
         // includes descriptions and text supplied by a site's own scripts.
-        // A short link's page (t.co) finishes, then sends itself on by
-        // script or a refresh: settled is finished with nothing loading
-        // after a moment, so its few words are never the card's.
-        var settled = 0
-        for _ in 0..<100 {
-            try Task.checkCancellation()
-            if failed { throw URLError(.cannotLoadFromNetwork) }
-            settled = finished && !page.page.isLoading ? settled + 1 : 0
-            if settled >= 3 { break }
-            try await Task.sleep(for: .milliseconds(120))
-        }
+        try await settle()
         guard finished, !failed else { throw URLError(.timedOut) }
         // PageView's callback overload intentionally shadows WKWebView's
         // async convenience overload. Bridge its Result explicitly.
@@ -90,20 +80,34 @@ final class LinkCardLoad: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
         }
         try Task.checkCancellation()
-        return LinkSummary.read(html)
+        return await Self.summary(html)
+    }
+
+    /// Up to 600 KB through some twenty regex passes: off the main thread.
+    private static func summary(_ html: String) async -> LinkSummary.Page {
+        await Task.detached(priority: .userInitiated) { LinkSummary.read(html) }.value
+    }
+
+    /// A short link's page (t.co) finishes, then sends itself on by script
+    /// or a refresh: settled is finished with nothing loading for a quiet
+    /// moment, so its few words are never the card's. At most 12 seconds.
+    private func settle() async throws {
+        let quiet: Duration = .milliseconds(200), step: Duration = .milliseconds(40)
+        var still: Duration = .zero, waited: Duration = .zero
+        while waited < .seconds(12) {
+            try Task.checkCancellation()
+            if failed { throw URLError(.cannotLoadFromNetwork) }
+            still = finished && !page.page.isLoading ? still + step : .zero
+            if still > quiet { return }
+            try await Task.sleep(for: step)
+            waited += step
+        }
     }
 
     /// The same read for a Chromium page: committed, settled, then its
     /// rendered DOM, with the status and kind of the document it came from.
     private func readRemote() async throws -> LinkSummary.Page {
-        var settled = 0
-        for _ in 0..<100 {
-            try Task.checkCancellation()
-            if failed { throw URLError(.cannotLoadFromNetwork) }
-            settled = finished && !page.page.isLoading ? settled + 1 : 0
-            if settled >= 3 { break }
-            try await Task.sleep(for: .milliseconds(120))
-        }
+        try await settle()
         guard finished, !failed, page.builtPage?.engine == .chromium else { throw URLError(.timedOut) }
         let reply = try await page.page.run("""
         (function () {
@@ -121,7 +125,7 @@ final class LinkCardLoad: NSObject, WKNavigationDelegate, WKUIDelegate {
             failed = true
             throw URLError(.cannotParseResponse)
         }
-        return LinkSummary.read(found["html"] as? String ?? "")
+        return await Self.summary(found["html"] as? String ?? "")
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

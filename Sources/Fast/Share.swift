@@ -1205,7 +1205,7 @@ final class Share: ObservableObject {
                 session.dropping = false
             }
             session.sent += 1
-            self.send(session, "api.feed(id, 'chunk', b, k, t)", ["id": id, "b": chunk.data.base64EncodedString(), "k": chunk.key, "t": chunk.time])
+            self.send(session, "api.feed(id, 'chunk', b, k, t)", ["id": id, "b": chunk.base64, "k": chunk.key, "t": chunk.time])
         }
         feed.onEnd = { [weak self] _ in self?.end(id, tellPage: true) }
         session.feed = feed

@@ -729,7 +729,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
     let toaster = Toaster()
     private(set) var model: SettingsModel?
     private var split: NSSplitViewController?
-    private var navigation: NSToolbarItemGroup?
+    private var backItem: NSToolbarItem?
+    private var forwardItem: NSToolbarItem?
     private var shortcutToolbar: ShortcutFilterToolbar?
     private var engineToolbar: EngineToolbar?
     private var extensionToolbar: ExtensionToolbar?
@@ -1227,8 +1228,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
                     canImport: list && native.canImportWebKitList(browser), busy: native.busy)
             }
         }
-        navigation?.subitems.first?.isEnabled = model.canGoBack
-        navigation?.subitems.last?.isEnabled = model.canGoForward
+        backItem?.isEnabled = model.canGoBack
+        forwardItem?.isEnabled = model.canGoForward
         if let master {
             let about = model.page.master
             // Agents' switch only once there is one to pause.
@@ -1268,9 +1269,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         prefs[keyPath: key] = sender.state == .on
     }
 
-    @objc private func navigate(_ sender: NSToolbarItemGroup) {
-        model?.travel(sender.selectedIndex == 0 ? -1 : 1)
-    }
+    @objc private func goBack(_ sender: Any?) { model?.travel(-1) }
+    @objc private func goForward(_ sender: Any?) { model?.travel(1) }
 
     private static func searchField(in view: NSView?) -> NSTextField? {
         guard let view else { return nil }
@@ -1325,7 +1325,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
     // MARK: - NSToolbarDelegate
 
     private let separatorID = NSToolbarItem.Identifier("SearchSettingsSeparator")
-    private let navigationID = NSToolbarItem.Identifier("SearchSettingsNavigation")
+    private let backID = NSToolbarItem.Identifier("SearchSettingsBack")
+    private let forwardID = NSToolbarItem.Identifier("SearchSettingsForward")
     private let masterID = NSToolbarItem.Identifier("SearchSettingsMaster")
     private let headingID = NSToolbarItem.Identifier("SearchSettingsHeading")
     /// What the switch keeps clear on its right, on top of the toolbar's own
@@ -1333,7 +1334,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private static let masterInset: CGFloat = 12
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [separatorID, navigationID, headingID, .flexibleSpace, masterID]
+        [separatorID, backID, forwardID, headingID, .flexibleSpace, masterID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1387,24 +1388,25 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
             master = toggle
             return item
         }
-        guard id == navigationID,
-              let back = Glyphs.image("chevron.left", size: 13),
-              let forward = Glyphs.image("chevron.right", size: 13)
+        // Back and forward as two buttons side by side, as Finder has them:
+        // the toolbar puts them on one glass with no line between, and
+        // the system's own chevrons, not a segmented group's (Yap).
+        guard id == backID || id == forwardID else { return nil }
+        let back = id == backID
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        guard let image = NSImage(systemSymbolName: back ? "chevron.left" : "chevron.right",
+                                  accessibilityDescription: back ? "Back" : "Forward")?.withSymbolConfiguration(config)
         else { return nil }
-        back.accessibilityDescription = "Back"
-        forward.accessibilityDescription = "Forward"
-        let item = NSToolbarItemGroup(
-            itemIdentifier: id,
-            images: [back, forward],
-            selectionMode: .momentary,
-            labels: ["Back", "Forward"],
-            target: self,
-            action: #selector(navigate(_:))
-        )
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.image = image
+        item.label = back ? "Back" : "Forward"
+        item.toolTip = back ? "Back" : "Forward"
+        item.isBordered = true
         item.isNavigational = true
-        item.controlRepresentation = .expanded
         item.autovalidates = false
-        navigation = item
+        item.target = self
+        item.action = back ? #selector(goBack(_:)) : #selector(goForward(_:))
+        if back { backItem = item } else { forwardItem = item }
         return item
     }
 }
@@ -1475,7 +1477,8 @@ struct SettingsSidebar: View {
                         set: { model.pick($0) }
                     )
                 )
-                .mask { ColumnFade(ends: ends, top: under, foot: false) }
+                // Gone behind the search, not seen again over it by the lights.
+                .mask { ColumnFade(ends: ends, top: under, foot: false, shown: 0) }
                 .overlay { ColumnBlur(ends: ends, top: under, foot: false, grain: 0) }
                 .overlay {
                     if rows.isEmpty {
@@ -2046,7 +2049,7 @@ private final class PageCell: NSTableCellView {
     }
 
     func setSelected(_ selected: Bool) {
-        title.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: selected ? .semibold : .regular)
+        title.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .regular) // Yap: the selection is the gray, not bold words
     }
 }
 

@@ -468,6 +468,32 @@ struct NativeControlTests {
         }
     }
 
+    @MainActor @Test func journalPrunesFinishedReceiptsButKeepsInFlightOnes() throws {
+        let now = Date()
+        func receipt(_ status: String, daysAgo: Double) -> NativeChanges.Receipt {
+            NativeChanges.Receipt(id: UUID().uuidString, session: "a", request: UUID().uuidString, fingerprint: "p", action: "theme",
+                                  target: "app", resource: "theme", window: nil, before: .null, status: status,
+                                  at: now.addingTimeInterval(-daysAgo * 86_400))
+        }
+        let old = [receipt("verified", daysAgo: 8), receipt("unknown_outcome", daysAgo: 8), receipt("unknown_outcome", daysAgo: 31),
+                   receipt("running", daysAgo: 40), receipt("verified", daysAgo: 1)]
+        #expect(NativeChanges.pruned(old, now: now).map(\.status) == ["unknown_outcome", "running", "verified"])
+        // Full: the oldest finished go first, in-flight ones stay.
+        let full = [receipt("needs_user", daysAgo: 2)] + (0..<NativeChanges.kept).map { _ in receipt("verified", daysAgo: 1) }
+        let room = NativeChanges.pruned(full, now: now, room: 1)
+        #expect(room.count == NativeChanges.kept - 1 && room.first?.status == "needs_user")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("journal.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode((0..<2048).map { _ in receipt("verified", daysAgo: 1) }).write(to: file)
+        let ledger = NativeChanges(file: file)
+        let fresh = try ledger.prepare(session: "a", request: "after-full", fingerprint: "p", action: "theme", target: "app", resource: "theme", before: .null)
+        try ledger.update(fresh.id, status: "verified", result: ["status": "verified"])
+        #expect(NativeChanges(file: file).receipt(fresh.id, session: "a")?.status == "verified")
+    }
+
     @MainActor @Test func corruptJournalIsPreservedAndFailsBeforeAnyEffect() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

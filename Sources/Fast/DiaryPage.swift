@@ -149,9 +149,14 @@ extension Browser {
             let seen = tab.id == self.activeID
             Diary.shared.wantsText(for: url) { [weak web, weak tab] wanted in
                 guard let web, tab?.address == url else { return }
+                // Its words read in the last few hours, and no picture due:
+                // nothing to ask the page. Words not wanted, only whether it
+                // asks for a password and the picture it offers, which costs
+                // the page nothing (`peek`); reading the words lays it out.
+                if !wanted, seen, !Diary.shared.wantsShot(for: url) { return }
                 // In a world of its own, so the page's scripts can't stand
                 // in the way of reading it, or see it being read.
-                web.run(DiaryPage.reading, in: .client, gesture: false) { [weak web] result in
+                web.run(wanted ? DiaryPage.reading : DiaryPage.peek, in: .client, gesture: false) { [weak web] result in
                     guard case .success(let value) = result, let page = value as? [String: Any],
                           page["secret"] as? Bool != true else { return }
                     if wanted, let text = page["text"] as? String, text.count >= 200 {
@@ -186,18 +191,52 @@ extension DiaryPage {
         return was == url && Date().timeIntervalSince(at) < 600
     }
 
+    /// The picture a page offers for sharing, as `reading` and `peek` find it.
+    private static let offered = """
+      var og = document.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"], meta[property="twitter:image"]');
+      var image = '';
+      try { if (og && og.content) image = new URL(og.content, location.href).href; } catch (e) {}
+    """
+
+    /// Only whether the page asks for a password, and its picture, for a
+    /// page whose words were read lately.
+    static let peek = """
+    (function () {
+      if (document.querySelector('input[type=password]')) return { secret: true };
+    \(offered)
+      return { og: image };
+    })()
+    """
+
     /// The page's words: the part carrying the most prose, or the whole body.
     /// Nothing from a page asking for a password, a sign-in page, a bank.
+    /// Each paragraph's letters and each link are counted once, into every
+    /// element holding them, rather than counted again for each element
+    /// looked at: a long page's nested containers read the same paragraphs
+    /// thousands of times over. The scores are the same.
     static let reading = """
     (function () {
       if (document.querySelector('input[type=password]')) return { secret: true };
+      var paras = new Map(), links = new Map();
+      var ps = document.querySelectorAll('p');
+      for (var i = 0; i < ps.length; i++) {
+        var n = (ps[i].innerText || '').length;
+        for (var up = ps[i].parentElement; up; up = up.parentElement) {
+          var had = paras.get(up);
+          if (had) { had.count++; had.letters += n; } else paras.set(up, { count: 1, letters: n });
+        }
+      }
+      var anchors = document.querySelectorAll('a');
+      for (var j = 0; j < anchors.length; j++) {
+        for (var at = anchors[j].parentElement; at; at = at.parentElement) {
+          if (paras.has(at)) links.set(at, (links.get(at) || 0) + 1);
+        }
+      }
       function prose(el) {
-        var ps = el.querySelectorAll('p');
-        if (ps.length < 2) return 0;
-        var letters = 0;
-        for (var i = 0; i < ps.length; i++) letters += (ps[i].innerText || '').length;
-        if (letters < 400) return 0;
-        return letters / (1 + el.querySelectorAll('a').length * 14);
+        var had = paras.get(el);
+        if (!had || had.count < 2) return 0;
+        if (had.letters < 400) return 0;
+        return had.letters / (1 + (links.get(el) || 0) * 14);
       }
       var list = document.querySelectorAll('article, main, [role="main"], .post, .entry, .article, .content, #content, section, div');
       var top = null, mark = 0;
@@ -208,9 +247,7 @@ extension DiaryPage {
       var text = ((top || document.body).innerText || '');
       var about = document.querySelector('meta[name="description"], meta[property="og:description"]');
       if (about && about.content) text = about.content + '\\n' + text;
-      var og = document.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"], meta[property="twitter:image"]');
-      var image = '';
-      try { if (og && og.content) image = new URL(og.content, location.href).href; } catch (e) {}
+    \(offered)
       return { text: text.slice(0, 20000), og: image };
     })()
     """

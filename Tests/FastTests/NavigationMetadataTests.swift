@@ -4,7 +4,7 @@ import Testing
 
 @MainActor @Suite(.serialized)
 struct NavigationMetadataTests {
-    @Test func aNewPageDoesNotBorrowThePreviousPagesHostIcon() async throws {
+    @Test func aNewPageOfAKnownSiteWearsTheSitesIconWhileItLoads() async throws {
         let site = "metadata-" + UUID().uuidString.lowercased() + ".test"
         let old = URL(string: "https://\(site)/a")!
         let next = URL(string: "https://\(site)/b")!
@@ -20,8 +20,11 @@ struct NavigationMetadataTests {
         #expect(tab.icon != nil)
         tab.go(to: next)
         #expect(tab.title.isEmpty)
-        #expect(tab.icon == nil, "The host fallback belongs to Alpha, not the pending Beta document")
+        #expect(tab.icon === Favicons.shared.cached(site), "A known site's icon, not its letter, while Beta loads")
         #expect(Favicons.shared.cached(site) != nil, "Navigation must not erase the site's icon cache")
+        // Another site, never seen: its letter, never the page being left's icon.
+        tab.go(to: URL(string: "https://other-" + UUID().uuidString.lowercased() + ".test/")!)
+        #expect(tab.icon == nil, "Alpha's icon belongs to Alpha's site, not the pending one")
     }
     @Test(arguments: [PageEngineKind.webKit, .chromium])
     func theRealCommitRouteReleasesIconDiscoveryOnBothEngines(engine: PageEngineKind) {

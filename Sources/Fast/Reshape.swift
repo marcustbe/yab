@@ -33,7 +33,13 @@ enum Reshape {
             case .unroom: 0.16
             case .strip: Motion.stripTime
             }
-            return base * Reshape.slow
+            // The columns coming and going (⌘S, ⌘E) at the speed picked
+            // in Settings › Appearance (Yap).
+            let picked: Double = switch self {
+            case .arrive, .depart: Reshape.speed
+            default: 1
+            }
+            return base * Reshape.slow / picked
         }
 
         var timing: CAMediaTimingFunction {
@@ -47,8 +53,8 @@ enum Reshape {
         var animation: Animation {
             switch self {
             case .reshape: Motion.reshape
-            case .arrive: Motion.arrive
-            case .depart: Motion.depart
+            case .arrive: .timingCurve(0.2, 0.8, 0.2, 1, duration: duration)
+            case .depart: .timingCurve(0.4, 0, 0.8, 0.4, duration: duration)
             case .room, .unroom: .timingCurve(0.2, 0.8, 0.2, 1, duration: duration)
             case .strip: .timingCurve(Double(Motion.stripCurve.0), Double(Motion.stripCurve.1), Double(Motion.stripCurve.2), Double(Motion.stripCurve.3), duration: duration)
             }
@@ -69,6 +75,15 @@ enum Reshape {
     /// Every curve drawn this many times slower, for pictures of it frame
     /// by frame in a test world (`reshape.slow`).
     static let slow: CFTimeInterval = Store.testing ? max(1, Store.settings.double(forKey: "reshape.slow")) : 1
+
+    /// How fast the columns slide in and out, 1 as made; Settings ›
+    /// Appearance › Sidebar speed (Yap, 2026-11-25).
+    static let speedKey = "sidebar.speed"
+    static let speeds: ClosedRange<Double> = 0.5...2.5
+    static var speed: Double {
+        let picked = Store.settings.double(forKey: speedKey)
+        return picked > 0 ? min(speeds.upperBound, max(speeds.lowerBound, picked)) : 1
+    }
 
     /// The curve the change under way is drawn on: `Motion.reshape`'s,
     /// unless ⌘S has asked for the column's own.

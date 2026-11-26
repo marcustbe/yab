@@ -272,6 +272,8 @@ enum Wallet {
         let old = Store.oldName
         let oldService = Bundle.main.bundleIdentifier.map { "\(old) · autofill · \($0)" } ?? "\(old) · autofill"
         guard oldService != service else { return true }
+        // What was carried over is read again (addresses()).
+        defer { changed.withLock { $0 += 1 } }
         return Vault.carry(
             [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: oldService, kSecAttrLabel as String: old],
             into: [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrLabel as String: label],
@@ -415,19 +417,30 @@ enum Wallet {
 
     // MARK: - addresses
 
+    /// Every address, last used first. Kept in memory until the next
+    /// change here (`changes`): each caret in a form's box asked the
+    /// keychain once for the list and once more for every address, on the
+    /// main thread. A read the keychain refused in part (locked, gone
+    /// between list and read) is not kept.
     static func addresses() -> [StreetAddress] {
-        rows(.address).compactMap { row -> StreetAddress? in
-            guard let id = row[kSecAttrAccount as String] as? String,
-                  let data = secret(.address, id),
-                  var address = Wallet.address(of: data)
-            else { return nil }
+        let seen = changes
+        if let kept = keptAddresses.withLock({ $0 }), kept.changes == seen { return kept.addresses }
+        guard let rows = list(.address) else { return [] }
+        var whole = true
+        let all = rows.compactMap { row -> StreetAddress? in
+            guard let id = row[kSecAttrAccount as String] as? String else { return nil }
+            guard let data = secret(.address, id) else { whole = false; return nil }
+            guard var address = Wallet.address(of: data) else { return nil }
             address.id = id
             address.saved = row[kSecAttrCreationDate as String] as? Date
             // What was kept before tidied() as it is kept now.
             return address.tidied()
         }
         .sorted { ($0.used ?? $0.saved ?? .distantPast) > ($1.used ?? $1.saved ?? .distantPast) }
+        if whole { keptAddresses.withLock { $0 = (seen, all) } }
+        return all
     }
+    private static let keptAddresses = OSAllocatedUnfairLock<(changes: Int, addresses: [StreetAddress])?>(initialState: nil)
 
     /// An address's secret as it is kept, here or by another device in
     /// sync's address shape (AssistantWallet).

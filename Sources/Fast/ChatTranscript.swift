@@ -1240,7 +1240,7 @@ struct ChatWords: View {
 
     /// Its words, Codex's markers (CodexVisualize) never among them, even
     /// while its answer is still coming in.
-    private var words: String { CodexVisualize.stripped(text) }
+    private var words: String { WordsMemo.stripped(text) }
 
     var body: some View {
         // Ticks only while a lump is being written out.
@@ -1307,7 +1307,7 @@ struct ChatWords: View {
     }
 
     private func blocksForDisplay(_ text: String, writing: Bool) -> [Block] {
-        Self.blocks(text, streaming: writing).filter { block in
+        WordsMemo.blocks(text, streaming: writing).filter { block in
             guard bubbles, case .words(let words) = block else { return true }
             return !Self.counts(words)
         }
@@ -1658,6 +1658,32 @@ struct WriteOut: Equatable {
     static func stop(_ text: String, at count: Int) -> String.Index {
         guard let at = text.index(text.startIndex, offsetBy: max(0, count), limitedBy: text.endIndex) else { return text.endIndex }
         return text[at...].firstIndex(where: \.isWhitespace) ?? text.endIndex
+    }
+}
+
+/// An answer's words and blocks as last worked out: a body asked again
+/// for the same words (a WriteOut tick's reserving layout, a redraw with
+/// nothing new) doesn't split and parse them again.
+@MainActor
+enum WordsMemo {
+    private static var parsed: [(text: String, streaming: Bool, blocks: [ChatWords.Block])] = []
+    private static var plain: [(text: String, words: String)] = []
+    static let kept = 8
+
+    static func blocks(_ text: String, streaming: Bool) -> [ChatWords.Block] {
+        if let at = parsed.firstIndex(where: { $0.streaming == streaming && $0.text == text }) { return parsed[at].blocks }
+        let made = ChatWords.blocks(text, streaming: streaming)
+        parsed.insert((text, streaming, made), at: 0)
+        if parsed.count > kept { parsed.removeLast() }
+        return made
+    }
+
+    static func stripped(_ text: String) -> String {
+        if let at = plain.firstIndex(where: { $0.text == text }) { return plain[at].words }
+        let made = CodexVisualize.stripped(text)
+        plain.insert((text, made), at: 0)
+        if plain.count > kept { plain.removeLast() }
+        return made
     }
 }
 

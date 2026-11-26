@@ -124,6 +124,13 @@ final class ColumnPage: NSView {
     /// once it left. Where it still is after the rows move under it.
     private var pointer: NSPoint?
 
+    /// A test run's pointer at `at`, in the window (bench `point-row`).
+    func benchPoint(_ at: NSPoint?) {
+        guard Store.testing else { return }
+        pointer = at
+        point()
+    }
+
     /// The pointer heard (`event`), or the rows laid again under it (nil).
     func point(_ event: NSEvent? = nil) {
         // Sliding the column moves its layers, not these native frames or

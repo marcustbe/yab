@@ -401,13 +401,15 @@ extension SyncCenter {
     /// Words from another device for this Mac's chats, said in them now.
     func takeSends() {
         guard let journal else { return }
-        takeOpenRequests()
+        // Read once for both passes; removed ones are never taken (consume).
+        let sends = journal.living(SyncChats.send)
+        takeOpenRequests(sends)
         guard let client, client.journal === journal, state == .live else { return }
         let account = client.seal.account
         let device = Self.deviceID
         // A file's parts, as the iPhone wrote them; never written or removed here.
         let part: (String) -> SyncKit.Record? = { journal.record(.init(collection: SyncChats.part, id: $0)) }
-        for record in journal.all(SyncChats.send) {
+        for record in sends {
             // Its files not all here yet: taken once their last part comes.
             if SyncChats.awaitingParts(record, device: device, part: part) { continue }
             do {

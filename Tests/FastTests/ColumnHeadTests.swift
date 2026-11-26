@@ -11,26 +11,26 @@ struct ColumnHeadTests {
     static let comfortable = Door.Size(side: 30, glyph: 13, arrow: 14.5, mark: 16, gap: 4)
     static let compact = Door.Size(side: 28, glyph: 12, arrow: 13.5, mark: 15, gap: 4)
 
-    @Test func doorStandsTwentySevenFromTheGreenLight() {
-        #expect(ColumnHead.green == 66)
-        #expect(ColumnHead.doorX(Self.comfortable) == 78)
-        #expect(ColumnHead.doorX(Self.comfortable) + 15 - ColumnHead.green == 27)
+    @Test func doorStandsThirtyThreeFromTheGreenLight() {
+        #expect(ColumnHead.green == 72)
+        #expect(ColumnHead.doorX(Self.comfortable) == 90)
+        #expect(ColumnHead.doorX(Self.comfortable) + 15 - ColumnHead.green == 33)
     }
 
     @Test func thresholdsComfortable() {
-        #expect(ColumnHead.full(right: false, size: Self.comfortable, margin: 8) == 218)
+        #expect(ColumnHead.full(right: false, size: Self.comfortable, margin: 8) == 230)
         let fit = { (w: CGFloat) in ColumnHead.fit(width: w, right: false, size: Self.comfortable, margin: 8) }
         #expect(fit(189) == .fold)
-        #expect(fit(217) == .fold)
-        #expect(fit(218) == .full)
+        #expect(fit(229) == .fold)
+        #expect(fit(230) == .full)
         #expect(fit(475) == .full)
     }
 
     @Test func thresholdsCompact() {
         let fit = { (w: CGFloat) in ColumnHead.fit(width: w, right: false, size: Self.compact, margin: 8) }
-        #expect(ColumnHead.doorX(Self.compact) == 79)
-        #expect(fit(210) == .fold)
-        #expect(fit(211) == .full)
+        #expect(ColumnHead.doorX(Self.compact) == 91)
+        #expect(fit(222) == .fold)
+        #expect(fit(223) == .full)
     }
 
     /// On the right the lights are over the page: everything fits at the
@@ -45,7 +45,7 @@ struct ColumnHeadTests {
     /// the margin, the lights' 66, the three doors and the margin, the
     /// doors Arc's tighter ones where the header's don't fit.
     @Test func foldedRowFitsTheNarrowest() {
-        #expect(Metrics.sideMin == 164)
+        #expect(Metrics.sideMin == 170)
         let size = ColumnHead.doors(width: Metrics.sideMin, right: false, margin: 8)
         #expect(size.side == 26 && size.gap == 2)
         #expect(8 + Metrics.sideLights + size.helm + 8 <= Metrics.sideMin)
@@ -101,13 +101,13 @@ struct ColumnHeadTests {
 
     /// #550: hiding the sidebar door gives Reload the space it occupied.
     @Test func hiddenSidebarDoorKeepsReloadOutOfOverflow() {
-        #expect(ColumnHead.full(right: false, size: Self.comfortable, margin: 8, showSidebarButton: false) == 180)
+        #expect(ColumnHead.full(right: false, size: Self.comfortable, margin: 8, showSidebarButton: false) == 186)
         #expect(ColumnHead.full(right: true, size: Self.comfortable, margin: 8, showSidebarButton: false) == 114)
         #expect(ColumnHead.fit(width: 189, right: false, size: Self.comfortable, margin: 8) == .fold)
         #expect(ColumnHead.fit(width: 189, right: false, size: Self.comfortable, margin: 8, showSidebarButton: false) == .full)
-        #expect(ColumnHead.full(right: false, size: Self.compact, margin: 8, showSidebarButton: false) == 174)
-        #expect(ColumnHead.fit(width: 173, right: false, size: Self.compact, margin: 8, showSidebarButton: false) == .fold)
-        #expect(ColumnHead.fit(width: 174, right: false, size: Self.compact, margin: 8, showSidebarButton: false) == .full)
+        #expect(ColumnHead.full(right: false, size: Self.compact, margin: 8, showSidebarButton: false) == 180)
+        #expect(ColumnHead.fit(width: 179, right: false, size: Self.compact, margin: 8, showSidebarButton: false) == .fold)
+        #expect(ColumnHead.fit(width: 180, right: false, size: Self.compact, margin: 8, showSidebarButton: false) == .full)
     }
 
     @Test func sidebarButtonStartsVisibleAndPersistsTheChoice() {

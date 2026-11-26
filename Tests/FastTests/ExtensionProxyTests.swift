@@ -39,6 +39,15 @@ struct ExtensionProxyTests {
         let direct = ExtensionProxy.configurations(for: ["mode": "pac_script", "pacScript": ["data": "function FindProxyForURL() { return 'DIRECT'; }"]])
         #expect(direct.isEmpty)
     }
+    @Test func aFullPacListKeepsTheNewAnswerAndTheOwnRoutes() {
+        var hosts: [String: String] = ["routed.test": "PROXY a:1"]
+        for n in 0..<299 { hosts["plain\(n).test"] = "DIRECT" }
+        let next = ExtensionProxy.remembered(hosts, "new.test", "PROXY b:2", fallback: "DIRECT")
+        #expect(next == ["routed.test": "PROXY a:1", "new.test": "PROXY b:2"])
+        let routes = Dictionary(uniqueKeysWithValues: (0..<300).map { ("own\($0).test", "PROXY c:3") })
+        #expect(ExtensionProxy.remembered(routes, "last.test", "PROXY d:4", fallback: "DIRECT") == ["last.test": "PROXY d:4"])
+        #expect(ExtensionProxy.remembered([:], "one.test", "DIRECT", fallback: "DIRECT") == ["one.test": "DIRECT"])
+    }
     @Test func aPacScriptByAddressIsReadFromTheExtensionsOwnFolderOnly() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pac-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("pac"), withIntermediateDirectories: true)

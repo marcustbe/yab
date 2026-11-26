@@ -192,9 +192,12 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         await withTaskGroup(of: Void.self) { group in
             for bridge in bridges {
                 group.addTask { @MainActor in
+                    let tick = bridge.webKitTick
+                    var synced = true
                     do { try await bridge.synchronizeForSwitching() }
-                    catch { DebugLog.note("engine-switch-quit", ["error": String(describing: error)]) }
-                    try? await bridge.saveNow()
+                    catch { synced = false; DebugLog.note("engine-switch-quit", ["error": String(describing: error)]) }
+                    do { try await bridge.saveNow() } catch { synced = false }
+                    if synced { bridge.markSynced(since: tick) }
                     bridge.carry?.saveNow()
                 }
             }
@@ -231,7 +234,20 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     private struct Framed { var site: String?; var engine: PageEngineKind; var hosts: [String] = [] }
     private var dirty = Set<String>()
     private var webKitChanged = false
+    /// The last run ended with every host WebKit had used carried over to
+    /// Chromium (Quit's barrier wrote `syncedFile`, this launch took it): a
+    /// site WebKit hasn't touched since holds nothing Chromium lacks.
+    private var cleanStart = false
+    /// WebKit's use of a site (a page, frame, hop or Yab's own request on
+    /// it), by a counter, and the counter as each host's last read began: a
+    /// Chromium page waits for a host only if WebKit used its site since.
+    private var webKitTick = 0
+    private var webKitUsed: [String: Int] = [:]
+    private var settledTick: [String: Int] = [:]
+    /// Every host WebKit used this run: Quit's barrier must have read them all.
+    private var webKitTouched = Set<String>()
     private var paths: [String: Set<String>] = [:]
+    static let pathsKept = 64
     private var settled: [String: (at: Date, engine: PageEngineKind?)] = [:]
     /// The engine each host's last first request was on.
     private var settledBy: [String: PageEngineKind] = [:]
@@ -314,6 +330,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         self.profile = profile; self.store = store; self.privateMode = privateMode; self.storeConflict = storeConflict
         automaticSynchronization = !(Store.testing && ProcessInfo.processInfo.environment["YAB_SWITCH_COOKIE_SYNC"] == "manual")
         super.init()
+        cleanStart = takeSynced()
         store.httpCookieStore.add(self)
         if !privateMode, store.isPersistent {
             carry = EngineStorageCarry(profile: profile, store: store, holds: { [weak self] in self?.holds($0) ?? false }, connect: { [weak self] in
@@ -344,8 +361,13 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     /// the tab it is in, none for Yab's own requests.
     func touched(_ url: URL, mainFrame: Bool = true, by engine: PageEngineKind? = nil, in page: Tab.ID? = nil) {
         guard let host = Self.host(of: url) else { return }
-        if !url.path.isEmpty { paths[host, default: []].insert(url.path) }
+        if !url.path.isEmpty, paths[host, default: []].insert(url.path).inserted, let seen = paths[host], seen.count > Self.pathsKept,
+           let longest = seen.max(by: { ($0.count, $0) < ($1.count, $1) }) {
+            // Kept within what a scope reads (the shortest first): it grew for good.
+            paths[host]?.remove(longest)
+        }
         if let engine { usedSince[engine, default: []].insert(host) }
+        if engine == .webKit { webKitUse(host) }
         if mainFrame {
             visited.removeAll { $0 == host }; visited.insert(host, at: 0)
             if visited.count > Self.remembered { visited.removeLast() }
@@ -374,6 +396,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     /// with the document they were in. Not at the request, which may never
     /// commit (a download, a 204, a stop).
     func pageCommitted(_ url: URL?, by engine: PageEngineKind, in page: Tab.ID?) {
+        if engine == .webKit, let host = url.flatMap(Self.host) { webKitUse(host) }
         if let page {
             let site = url.flatMap(Self.host)
             if let held = frames[page], held.site != site || held.engine != engine { frames[page] = nil }
@@ -404,6 +427,41 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
             for host in hosts { self.serial { [weak self] in try await self?.reconcile(host) } }
             if !self.dirty.isEmpty { self.flushSoon(after: 1) }
         }
+    }
+
+    private func webKitUse(_ host: String) {
+        webKitTick += 1
+        webKitUsed[Vault.registrable(host)] = webKitTick
+        webKitTouched.insert(host)
+    }
+
+    /// Whether WebKit may hold something for `host` that Chromium lacks: a
+    /// page or frame of its site open on WebKit, WebKit's use of the site
+    /// since the host was last read, a clearing Chromium owes, or, for a host
+    /// not read yet this run, a last run that didn't end in step.
+    private func carriesFromWebKit(_ host: String) -> Bool {
+        if Self.owesClearing(host, profile) { return true }
+        let site = Vault.registrable(host)
+        if let used = webKitUsed[site], used > (settledTick[host] ?? 0) { return true }
+        if openHosts().webKit.contains(where: { Vault.registrable($0) == site }) { return true }
+        return settledTick[host] == nil && !cleanStart
+    }
+
+    private var syncedFile: URL? { ledgerFile.map { $0.appendingPathExtension("synced") } }
+
+    /// Taken at launch: a run that crashes never leaves one behind.
+    private func takeSynced() -> Bool {
+        guard let file = syncedFile, FileManager.default.fileExists(atPath: file.path) else { return false }
+        try? FileManager.default.removeItem(at: file)
+        return true
+    }
+
+    /// Quit's barrier read every host WebKit used this run, with nothing
+    /// used meanwhile, and the ledger is saved.
+    private func markSynced(since tick: Int) {
+        guard let file = syncedFile, book.ledger.imported == true, webKitTick == tick,
+              webKitTouched.isSubset(of: Set(visited + framed)) else { return }
+        try? Data().write(to: file, options: [.atomic])
     }
 
     // MARK: - what wants a host now
@@ -443,6 +501,10 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         var ending: Task<Void, Error>?
         for one in hosts { ending = serial { [weak self] in try await self?.reconcile(one) } }
         guard let ending else { return }
+        // A Chromium page waits only for what WebKit may hold newer: the
+        // reads go on behind it. Waiting every time, up to 0.75 s, held each
+        // typed or opened page 60 to 140 ms on average (Yap, 2026-11-26).
+        if engine == .chromium, !hosts.contains(where: carriesFromWebKit) { return }
         await Self.wait(for: ending, seconds: crossing || (last != nil && !fresh) ? Self.crossingWait : Self.shortWait)
     }
 
@@ -740,7 +802,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         // A new helper has what reached the profile's disk: its session
         // cookies too (persist_session_cookies), less the last few seconds'
         // after a crash. WebKit's agreed copies go back at once, below.
-        if core != nil { lostSession = true; settled = [:]; importTried = false }
+        if core != nil { lostSession = true; settled = [:]; importTried = false; cleanStart = false; settledTick = [:] }
         core = current
         try await ChromiumPrivateProfiles.open(profile, privateMode: privateMode, core: current)
         guard !retired, !Task.isCancelled else { throw CancellationError() }
@@ -830,6 +892,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     /// that host's addresses can see is compared, so nothing outside the read
     /// looks deleted.
     private func reconcile(_ host: String) async throws {
+        settledTick[host] = webKitTick
         try await load()
         let (core, id) = try await endpoint()
         let scope = book.scope(host: host, seen: paths[host] ?? [])
@@ -914,8 +977,19 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     private func readWebKit(_ scope: ChromiumCookieScope) async -> [String: ChromiumDRMCookie] {
         var found: [String: ChromiumDRMCookie] = [:]
-        for url in scope.urls {
-            guard let cookies = await store.httpCookieStore.cookies(for: url) else {
+        // The deepest paths only, all asked at once: one by one, up to 32
+        // XPC reads in a row, nearly all answering with the same cookies.
+        let cookieStore = store.httpCookieStore
+        let reads = await withTaskGroup(of: (Int, [HTTPCookie]?).self) { group in
+            for (index, url) in scope.readURLs.enumerated() {
+                group.addTask { @MainActor in (index, await cookieStore.cookies(for: url)) }
+            }
+            var reads: [(Int, [HTTPCookie]?)] = []
+            for await read in group { reads.append(read) }
+            return reads.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        for read in reads {
+            guard let cookies = read else {
                 // An OS without the scoped read: filter the jar for this one host.
                 let all = await store.httpCookieStore.allCookies()
                 for cookie in all where !ChromiumDRMCookie.partitioned(cookie) {

@@ -764,6 +764,12 @@ final class StageView: NSView {
     /// download or a page that never paints would otherwise leave another
     /// tab's page in its place for as long as it is picked.
     static let paintWait: TimeInterval = 1
+    /// The page follows a hand on the column's edge live; off only in a
+    /// test world, for a before-and-after (YAB_OLD_FOLLOW=1).
+    nonisolated static let liveFollow = !(Store.testing && ProcessInfo.processInfo.environment["YAB_OLD_FOLLOW"] == "1")
+    /// A tracked size given in the stage's own layout pass; off only in a
+    /// test world, for a before-and-after (YAB_NEXT_TICK=1).
+    nonisolated static let samePass = !(Store.testing && ProcessInfo.processInfo.environment["YAB_NEXT_TICK"] == "1")
     private var pageTurns = 0
 
     /// Back or Forward to a page whose last frame was kept: shown at once,
@@ -1477,6 +1483,44 @@ final class StageView: NSView {
             }
             remote.afterNextFrame { reveal($0) }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.paintWait) { reveal(false) }
+        } else if let remote = page as? ChromiumPage, remote.superview === self {
+            // A Chromium page with no still: unseen until its document has
+            // drawn, the page it replaces standing until then, as a WebKit
+            // page waits above. Shown at once, stock CEF put up nothing,
+            // then its white, then its bootstrap blank, then the site's
+            // first partial paints: a white screen flashing as a new page
+            // loaded (Yap).
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            remote.layer?.opacity = 0
+            CATransaction.commit()
+            var settled = false
+            let letGo = { [weak self] in
+                guard let self, !settled, self.pageTurns == generation else { return }
+                settled = true
+                self.leaving = nil
+                self.settle()
+            }
+            remote.afterFirstPaint { [weak self, weak remote] _ in
+                guard let self, let remote, self.pageTurns == generation, self.wanted === remote else {
+                    remote?.layer?.opacity = 1
+                    return
+                }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                remote.layer?.opacity = 1
+                CATransaction.commit()
+                letGo()
+            }
+            // Not drawn by then: the page left goes, this one stays unseen
+            // over the stage's own ground until it has drawn.
+            // A page that has never had a document (a new tab's, just
+            // asked for) lets the one left go at once: held up to a second
+            // and then dropped, the old tab's page stood on, vanished to
+            // the bare ground and only then gave way to the new one, three
+            // looks in a row, a flicker as a new page opened (Yap).
+            if remote.committedURL == nil { letGo() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.paintWait) { letGo() }
         } else if still != nil {
             // Put up for a page that didn't stay here after all.
             liftStill(to: nil, painted: false)
@@ -1772,6 +1816,11 @@ final class StageView: NSView {
                 link.add(to: .main, forMode: .common)
                 followLink = link
             }
+            // Under a hand on an edge, the page is put where the stage now
+            // is in this same pass: on the link's next tick it stood a frame
+            // behind the column's edge, a sliver opening and closing at the
+            // seam as the hand moved (Yap, 2026-11-25).
+            if tracking, Self.liveFollow, Self.samePass { geometryStep(at: CACurrentMediaTime()) }
             // Commit the panel's animation before the first viewport
             // resize. Resizing WebKit during this layout pass can hold up
             // the transaction that starts the whole sidebar transition.
@@ -1892,6 +1941,25 @@ final class StageView: NSView {
         let width = (step.from.width + (step.to.width - step.from.width) * p).rounded()
         let height = (step.from.height + (step.to.height - step.from.height) * p).rounded()
         let frame = CGRect(x: left + shifted.x, y: top - height + shifted.y, width: width, height: height)
+        // Under a hand on the column's edge, or along ⌘S's and the chat's
+        // curve, the page is given each frame's size and place at once, as
+        // a window resize gives it: Chromium folds rapid resizes into the
+        // newest itself, WebKit lays out the latest. Waiting for each
+        // width's paint round trip made the page trail the column by tens
+        // of points and land late (Yap; Aside follows live).
+        if Self.liveFollow, !step.finishing {
+            (web as? ChromiumPage)?.cancelViewportPaint()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            held = frame.size
+            if web.frame != frame { web.frame = frame }
+            CATransaction.commit()
+            step.asked = nil
+            step.pendingFrame = nil
+            step.drawn = frame.size
+            follower = step
+            return
+        }
         if frame.size == step.drawn {
             // Moving a panel from one side to the other can preserve the
             // viewport's size. Its already painted content can move along

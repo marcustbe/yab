@@ -22,13 +22,15 @@ public enum HTMLText {
         return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static let numbered = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);")
+
     private static func entities(_ text: String) -> String {
         var text = text
         for (name, value) in ["&nbsp;": " ", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'"] {
             text = text.replacingOccurrences(of: name, with: value)
         }
         // Numbered ones, decimal and hex.
-        let pattern = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);")
+        let pattern = numbered
         let whole = text as NSString
         var result = ""
         var last = 0

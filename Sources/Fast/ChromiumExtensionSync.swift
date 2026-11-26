@@ -524,7 +524,7 @@ extension ChromiumExtensions {
         let listed = Set(list.installed.filter(\.enabled).map(\.id))
         for row in rows where row.enabled && listed.contains(row.id) && (ids?.contains(row.id) ?? true) {
             let folder = root.appendingPathComponent(row.id)
-            guard ids != nil || ChromiumExtensionStorage.moved(row.id, profile: profile, folder: folder) else { continue }
+            if ids == nil, !(await ChromiumExtensionStorage.movedSoon(row.id, profile: profile, folder: folder)) { continue }
             var page: ChromiumExtensionPage?
             defer { page?.close() }
             do {

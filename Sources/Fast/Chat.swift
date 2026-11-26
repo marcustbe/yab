@@ -315,10 +315,19 @@ final class Chats: ObservableObject {
     }
 
     /// A chat as it is now, first in the list, on disk a moment later.
+    /// Only what it says or how it stands makes it newer: its answer read,
+    /// a model picked or a step's note keeps its time and its place.
     func keep(_ chat: Chat) {
-        let chat = chat.keepingMetadata(from: self.chat(chat.id))
+        var chat = chat.keepingMetadata(from: self.chat(chat.id))
         if let index = all.firstIndex(where: { $0.id == chat.id }) {
-            guard all[index] != chat else { return }
+            let old = all[index]
+            if !Chat.moved(from: old, to: chat) {
+                chat.updated = old.updated
+                guard old != chat else { return }
+                all[index] = chat
+                save(chat)
+                return
+            }
             all.remove(at: index)
         }
         all.insert(chat, at: 0)
@@ -479,6 +488,12 @@ final class Chats: ObservableObject {
 }
 
 extension Chat {
+    /// Something happened in it: its steps, state, title or subagents
+    /// changed, not only how it is shown (read, model, pin).
+    static func moved(from old: Chat, to new: Chat) -> Bool {
+        old.state != new.state || old.title != new.title || old.subagents != new.subagents || old.items != new.items
+    }
+
     /// Its place in a list: kept for good or not is part of it.
     var listed: String { id + (pinned ? ".kept" : "") }
 }

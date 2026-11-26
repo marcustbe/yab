@@ -17,6 +17,22 @@ final class ScriptBundles {
     private var recent: [String] = []            // identities, least recent first
     private var serial = 0
 
+    private var identities: [(scripts: JSONValue, identity: String)] = []
+
+    /// The identity of a set asked about lately, without encoding and hashing
+    /// its megabyte again: tabs install the same few sets over and over.
+    func identity(of scripts: JSONValue) throws -> String {
+        if let index = identities.lastIndex(where: { $0.scripts == scripts }) {
+            let hit = identities.remove(at: index)
+            identities.append(hit)
+            return hit.identity
+        }
+        let identity = try Self.identity(scripts)
+        identities.append((scripts, identity))
+        if identities.count > 8 { identities.removeFirst() }
+        return identity
+    }
+
     static func identity(_ scripts: JSONValue) throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         return SHA256.hash(data: try encoder.encode(scripts)).map { String(format: "%02x", $0) }.joined()

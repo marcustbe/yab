@@ -34,8 +34,15 @@ enum McpRun {
     Synchronous (await is fine and does nothing). Print with console.log; the value you return is \
     printed too. A failed step throws with the tool's message.
       const t = open(url)            // or tab(id), tabs()
-      t.snapshot({interactive})      // text; t.refs(/Invite/) → [{ref, line}], t.find('Save') → ref or null
+      t.snapshot({interactive, within})  // text; within: a CSS selector ('main') to read only that part
+      t.refs(/Invite/) → [{ref, refs, line}] in page order; t.find('Save') → the best ref or null
       t.locate(['Email', 'Save'])    // one look, every name at once: {Email: 'e4', Save: null}
+      find and locate pick the exact name first (same case first), then a real control (button, link, textbox, \
+    tab, menuitem…) over a clickable wrapper row, then the shortest name; when several still tie they print \
+    a note with their refs. t.candidates('Save') → every match, best first: [{ref, refs, line}]
+      t.inspect('Publish Now' or a CSS selector, {limit}) // each match, hidden ones too: tag, role, name, ref, \
+    shown or what hides it, size, data-*/aria-*/disabled, ancestors
+      Rows alike side by side read as one: e218–e222 button "New" ×5 (each ref still works)
       t.eval(js) t.upload(ref, paths) t.download(ref)
       open(url).opened is the page's first snapshot; tab() with no id is the tab last opened
       t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)
@@ -141,7 +148,56 @@ enum McpRun {
       if (got.error !== undefined) throw new Error(got.error);
       return got.text;
     }
-    const METHODS = ['id', 'snapshot', 'refs', 'find', 'opened', 'locate', 'eval', 'upload', 'download', 'click', 'type', 'choose', 'press', 'hover', 'drag', 'scroll', 'dialog', 'text', 'wait', 'navigate', 'fetch', 'show', 'close'];
+    const METHODS = ['id', 'snapshot', 'refs', 'find', 'candidates', 'opened', 'locate', 'inspect', 'eval', 'upload', 'download', 'click', 'type', 'choose', 'press', 'hover', 'drag', 'scroll', 'dialog', 'text', 'wait', 'navigate', 'fetch', 'show', 'close'];
+    // A snapshot line's refs, role and name. Rows folded into one read
+    // e218–e222 (numbers in a row) or e3,e9,e12.
+    const __CONTROLS = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab',
+      'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton', 'treeitem']);
+    function __line(l) {
+      const m = l.match(/^((?:f\d+)?e\d+(?:[–,](?:f\d+)?e\d+)*) (\S+)(?: "([^"]*)")?/);
+      if (!m) return null;
+      let refs = m[1].split(',');
+      const span = m[1].match(/^((?:f\d+)?e)(\d+)–(?:f\d+)?e(\d+)$/);
+      if (span) { refs = []; for (let n = +span[2]; n <= +span[3]; n++) refs.push(span[1] + n); }
+      return { ref: refs[0], refs, role: m[2], name: m[3] === undefined ? '' : m[3] };
+    }
+    // Every line that matches, best first: the exact name (same case
+    // first), then a name that holds it, then the line; a real control
+    // before a wrapper row; the shortest name; the page's order.
+    function __candidates(text, query) {
+      const re = query instanceof RegExp ? query : null;
+      const q = re ? '' : String(query), lq = q.toLowerCase();
+      const test = s => { if (!re) return false; re.lastIndex = 0; return re.test(s); };
+      const out = [];
+      text.split('\n').forEach((raw, order) => {
+        const line = raw.trim(), p = __line(line);
+        if (!p) return;
+        let tier;
+        if (re) tier = test(p.name) ? 2 : test(line) ? 4 : -1;
+        else if (p.name === q) tier = 0;
+        else if (p.name.toLowerCase() === lq) tier = 1;
+        else if (p.name.includes(q)) tier = 2;
+        else if (p.name.toLowerCase().includes(lq)) tier = 3;
+        else tier = line.toLowerCase().includes(lq) ? 4 : -1;
+        if (tier < 0) return;
+        out.push({ ref: p.ref, refs: p.refs, line, tier, control: __CONTROLS.has(p.role) ? 0 : 1, size: p.name.length, order });
+      });
+      return out.sort((a, b) => a.tier - b.tier || a.control - b.control || a.size - b.size || a.order - b.order);
+    }
+    // The best ref, and a printed note when others match just as well.
+    function __pick(text, query, how) {
+      const all = __candidates(text, query);
+      if (!all.length) return null;
+      const top = all[0];
+      const alike = all.filter(c => c.tier === top.tier && c.control === top.control && c.size === top.size);
+      const refs = alike.flatMap(c => c.refs);
+      if (refs.length > 1) {
+        const shown = refs.slice(0, 8).join(', ') + (refs.length > 8 ? ', …' : '');
+        console.log(how + ' ' + JSON.stringify(String(query)) + ': ' + refs.length + ' match equally (' + shown + '), took ' + top.ref
+          + '. t.candidates(' + JSON.stringify(String(query)) + ') lists them with their lines.');
+      }
+      return top.ref;
+    }
     function tab(id = keep.__last) {
       if (!id) throw new Error('no tab yet: const t = open(url)');
       const t = {
@@ -150,18 +206,16 @@ enum McpRun {
         snapshot(o = {}) { return __tool('snapshot', { tab: id, ...o }); },
         refs(pattern, o = {}) {
           const re = pattern instanceof RegExp ? pattern : new RegExp(String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-          return this.snapshot(o).split('\n').map(l => l.trim()).filter(l => re.test(l))
-            .map(l => { const m = l.match(/^((?:f\d+)?e\d+) /); return m ? { ref: m[1], line: l } : null; }).filter(Boolean);
+          return this.snapshot(o).split('\n').map(l => l.trim()).filter(l => { re.lastIndex = 0; return re.test(l); })
+            .map(l => { const p = __line(l); return p ? { ref: p.ref, refs: p.refs, line: l } : null; }).filter(Boolean);
         },
-        find(pattern, o = {}) { const r = this.refs(pattern, o); return r.length ? r[0].ref : null; },
+        find(pattern, o = {}) { return __pick(this.snapshot(o), pattern, 'find'); },
+        candidates(pattern, o = {}) { return __candidates(this.snapshot(o), pattern).map(c => ({ ref: c.ref, refs: c.refs, line: c.line })); },
         locate(names, o = {}) {
-          const lines = this.snapshot(o).split('\n').map(l => l.trim());
-          return Object.fromEntries(names.map(name => {
-            const word = String(name).toLowerCase();
-            const line = lines.find(l => /^(?:f\d+)?e\d+ /.test(l) && l.toLowerCase().includes(word));
-            return [name, line ? line.split(' ')[0] : null];
-          }));
+          const text = this.snapshot(o);
+          return Object.fromEntries(names.map(name => [name, __pick(text, name, 'locate')]));
         },
+        inspect(query, o = {}) { return __tool('snapshot', { tab: id, inspect: String(query), ...o }); },
         eval(js) { return __tool('eval', { tab: id, js }); },
         upload(ref, paths) { return __tool('upload', { tab: id, ref, files: [].concat(paths) }); },
         download(ref) { return __tool('download', { tab: id, ref }); },

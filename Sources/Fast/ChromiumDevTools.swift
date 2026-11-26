@@ -133,7 +133,8 @@ final class ChromiumDevFrontend {
                 if let state = try? await self.page.call(Self.readState, gesture: false) as? [String: Any], !Task.isCancelled {
                     self.heard(state, browser: browser)
                 }
-                try? await Task.sleep(for: .milliseconds(self.ready ? 400 : 80))
+                // Nobody reads its counts while Yab is in the back: a slower look then.
+                try? await Task.sleep(for: .milliseconds(!self.ready ? 80 : NSApp.isActive ? 400 : 2000))
             }
         }
     }

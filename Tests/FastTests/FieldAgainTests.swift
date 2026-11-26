@@ -69,8 +69,9 @@ struct FieldAgainTests {
         #expect(browser.fieldShowing && browser.asked == .tab)
     }
 
-    /// A tabless window can put the field away and bring it back.
-    @MainActor @Test func withNoTabTheFieldToggles() {
+    /// A tabless window's ⌘T brings the field back and keeps it: pressed
+    /// again it no longer puts it away, leaving the window empty (Yap).
+    @MainActor @Test func withNoTabTheFieldStays() {
         let id = UUID()
         let browser = Browser(windowID: id)
         defer { forget(id) }
@@ -79,7 +80,7 @@ struct FieldAgainTests {
         browser.pressNewTab()
         #expect(browser.fieldShowing)
         browser.pressNewTab()
-        #expect(!browser.fieldShowing)
+        #expect(browser.fieldShowing)
     }
 
     @MainActor @Test func pastedWordsAreTrimmedAsChromeTrimsThem() {

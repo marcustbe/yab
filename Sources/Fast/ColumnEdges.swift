@@ -19,10 +19,14 @@ final class ColumnEnds: ObservableObject {
     }
     @Published var depth = Depth()
 
+    /// Yap: a row going under an end is simply gone at its edge, with no
+    /// dimming, fade or blur on the way (Marcus: "They should just
+    /// disappear ... There doesn't even need to be a blur").
+    nonisolated static let clean = true
     /// How far past what stands over an end a row comes clear.
-    nonisolated static let fall: CGFloat = 24
+    nonisolated static let fall: CGFloat = clean ? 1 : 24
     /// How much of a row shows under what stands over an end.
-    nonisolated static let shown: Double = 0.45
+    nonisolated static let shown: Double = clean ? 0 : 0.45
     /// How much it is blurred there: soft, a row still made out under the
     /// search.
     nonisolated static let blur: CGFloat = 4
@@ -35,7 +39,7 @@ final class ColumnEnds: ObservableObject {
     /// The foot's end: none of a row under the foot's room (the foot, and a
     /// newer Yab's note or the agents' row over it), the row eased back over
     /// `footFall` above it.
-    nonisolated static let footFall: CGFloat = 24
+    nonisolated static let footFall: CGFloat = clean ? 1 : 24
     nonisolated static let footShown: Double = 0
     nonisolated static let footBlur: CGFloat = 5
 }
@@ -80,14 +84,17 @@ struct ColumnFade: View {
     /// What stands over the column's bottom: the foot, a note over it, the
     /// player under it.
     var footRoom: CGFloat = SideBar.footHeight
+    /// How much of a row shows under what stands over the top: 0 and the
+    /// rows are gone behind it (Settings' search).
+    var shown: Double = ColumnEnds.shown
 
     private static var beyond: CGFloat { 2 * SideBar.row }
 
     var body: some View {
         let fall = ColumnEnds.fall
         VStack(spacing: 0) {
-            Color.black.frame(height: Self.beyond)
-            LinearGradient(stops: Self.stops(depth: ends.depth.above, under: top / (top + fall)), startPoint: .top, endPoint: .bottom)
+            Color.black.opacity(shown == 0 && ends.depth.above > 0 ? 0 : 1).frame(height: Self.beyond)
+            LinearGradient(stops: Self.stops(depth: ends.depth.above, under: top / (top + fall), shown: shown), startPoint: .top, endPoint: .bottom)
                 .frame(height: top + fall)
             Color.black
             if foot {
@@ -132,9 +139,13 @@ struct ColumnBlur: View {
     var footRoom: CGFloat = SideBar.footHeight
 
     var body: some View {
+        if !ColumnEnds.clean { blurs }
+    }
+
+    private var blurs: some View {
         let fall = ColumnEnds.fall
         let low = footRoom, drop = ColumnEnds.footFall
-        ZStack {
+        return ZStack {
             VStack(spacing: 0) {
                 EdgeBlur(edge: .top, whole: top / (top + fall), radius: radius)
                     .frame(height: top + fall)
@@ -201,7 +212,8 @@ final class EdgeBlurView: NSView {
     var whole: CGFloat = 0.5
 
     init(radius: CGFloat) {
-        backdrop = EdgeBlurView.backdrop(radius: radius)
+        // No blur at the ends in Yap (ColumnEnds.clean).
+        backdrop = ColumnEnds.clean ? nil : EdgeBlurView.backdrop(radius: radius)
         super.init(frame: .zero)
         layer = CALayer()
         wantsLayer = true

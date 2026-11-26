@@ -11,6 +11,8 @@ final class AssistantRunner {
 
     /// At most this many at once for one assistant; more calls wait.
     static let width = 3
+    /// A child idle this long is let go; the next call starts one again.
+    static let idleFor: TimeInterval = 5 * 60
 
     private final class Child {
         let process: Process
@@ -18,6 +20,8 @@ final class AssistantRunner {
         var partial = Data()
         /// The calls it has been given and not yet answered, by our id.
         var waiting: [Int: (original: Any, done: ([String: Any]?) -> Void)] = [:]
+        /// Its end once idle, called off by its next call.
+        var rest: DispatchWorkItem?
         init(process: Process, input: FileHandle) {
             self.process = process
             self.input = input
@@ -63,9 +67,12 @@ final class AssistantRunner {
             done(original.map { ["jsonrpc": "2.0", "id": $0, "error": ["code": -32002, "message": "Yab couldn't start its MCP server on the Mac."]] })
             return
         }
+        child.rest?.cancel()
+        child.rest = nil
         var message = body
         guard let original, !(original is NSNull) else {
             write(message, to: child)
+            if child.busy == 0 { rest(child) }
             done(nil)
             return
         }
@@ -158,10 +165,25 @@ final class AssistantRunner {
                 var out = message
                 out["id"] = entry.original
                 entry.done(out)
+                if child.busy == 0 { rest(child) }
             }
             // Its own notifications (tools/list_changed) are for a client
             // that keeps a line open; the server answers each request alone.
         }
+    }
+
+    /// Idle from now: ended after `idleFor` unless given a call by then.
+    private func rest(_ child: Child) {
+        child.rest?.cancel()
+        let work = DispatchWorkItem { [weak self, weak child] in
+            MainActor.assumeIsolated {
+                guard let self, let child, child.busy == 0 else { return }
+                child.process.terminate()
+                self.ended(child)
+            }
+        }
+        child.rest = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleFor, execute: work)
     }
 
     /// A child gone mid-call: what it held is answered as an error.
@@ -170,6 +192,8 @@ final class AssistantRunner {
             entry.done(["jsonrpc": "2.0", "id": entry.original, "error": ["code": -32002, "message": "Yab's MCP server on the Mac stopped mid-call. Try again."]])
         }
         child.waiting = [:]
+        child.rest?.cancel()
+        child.rest = nil
         for (key, list) in children { children[key] = list.filter { $0 !== child } }
     }
 }

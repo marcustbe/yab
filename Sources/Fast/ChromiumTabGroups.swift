@@ -60,6 +60,9 @@ final class ChromiumTabGroups {
 
     private func publish() async throws {
         scans += 1
+        // The official CEF has no native tab groups (YabCore refuses
+        // tabs.group), and a refusal here failed every page's first load.
+        guard !ChromiumProcess.stockCEF else { return }
         guard let core = ChromiumProcess.shared.connectedClient else {
             sent = [:]
             return
@@ -70,11 +73,13 @@ final class ChromiumTabGroups {
             var active: [String: String] = [:]
             var groups: [String: Int] = [:], pinned: [String: JSONValue] = [:], openers: [String: JSONValue] = [:]
             let all = browser.tabs + browser.parkedTabs + browser.outside
+            // Each opener found by its id once per pass, not by a walk of every tab per tab.
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for tab in browser.tabs + browser.parkedTabs where !tab.shy {
                 guard let page = tab.builtPage as? ChromiumPage, let remote = page.remoteID else { continue }
                 byProfile[page.profile, default: []].append(remote)
                 pinned[remote] = .bool(tab.pin != nil)
-                if let opener = tab.opener, let source = all.first(where: { $0.id == opener }), let native = (source.builtPage as? ChromiumPage)?.remoteID { openers[remote] = .string(native) }
+                if let opener = tab.opener, let source = byID[opener], let native = (source.builtPage as? ChromiumPage)?.remoteID { openers[remote] = .string(native) }
                 groups[remote] = tab.nest.map { ExtensionGroups.id(of: $0.id) } ?? -1
                 if tab.id == browser.activeID { active[page.profile] = remote }
             }

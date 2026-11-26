@@ -180,6 +180,9 @@ extension PenArt {
         // Snippets: words put in at the cursor, Commands' drawing in its own yellow.
         case .snippets: return "commands"
         case .reading: return "book"
+        // Websites: the globe Bring In is drawn with, in ink alone, as the
+        // other basics beside it are.
+        case .websites: return "bringIn"
         default: return page.rawValue
         }
     }
@@ -193,7 +196,8 @@ extension PenArt {
 
     /// The color a page's swipe is drawn in, as drawn.
     static func color(_ page: SettingsPage) -> NSColor? {
-        (mark[page.rawValue] ?? mark[name(page)]).map {
+        guard page != .websites else { return nil }
+        return (mark[page.rawValue] ?? mark[name(page)]).map {
             NSColor(srgbRed: CGFloat($0 >> 16 & 0xff) / 255, green: CGFloat($0 >> 8 & 0xff) / 255,
                     blue: CGFloat($0 & 0xff) / 255, alpha: 1)
         }

@@ -677,10 +677,16 @@ public enum MailSense {
         // What was worked out before, all at once; what the rules say now,
         // kept in one transaction.
         let known = refresh ? [:] : store.sensed(threads.map(\.id))
+        // Each thread's last mail from someone else: one already worked out
+        // from it, with nothing left for the model, isn't read again.
+        let newest = known.isEmpty ? [:] : store.lastFromOthers(Array(known.keys))
         var kept: [MailSensed] = []
         // The user's own last words before each mail the model reads.
         var earlier: [String: String] = [:]
         for thread in threads {
+            if let before = known[thread.id], before.message == newest[thread.id], before.kind != .code,
+               !(model && thread.last > week && [.person, .invoice].contains(before.kind) && !before.byModel
+                 && !askedLock.withLock({ asked.contains(before.message) })) { continue }
             let messages = store.messages(thread: thread.id)
             guard let sensed = rules(thread, messages: messages, me: me, now: now) else { continue }
             if sensed.kind == .code, let message = messages.first(where: { $0.id == sensed.message }),
@@ -702,7 +708,7 @@ public enum MailSense {
             }
         }
         store.keep(kept)
-        if !pending.isEmpty || !threads.isEmpty { changed() }
+        if !pending.isEmpty || !kept.isEmpty { changed() }
         // The model's reading only changes where a thread goes for a
         // stranger's mail (a pitch is Other, `refined`): those are read
         // first, and new ones wait for it; everything else the rules have told.

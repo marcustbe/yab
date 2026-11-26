@@ -87,6 +87,19 @@ struct UserscriptTests {
         #expect(Userscripts.firstPage(script)?.absoluteString == "https://youtube.com/")
     }
 
+    @Test func compiledPatternsKeepTheirCase() throws {
+        let loose = try Userscript.read(Self.script(["@name I", #"@include /^https:\/\/case\.test\/X$/i"#]))
+        let strict = try Userscript.read(Self.script(["@name S", #"@include /^https:\/\/case\.test\/X$/"#]))
+        for _ in 0..<2 {
+            #expect(loose.matches(URL(string: "https://case.test/x")!))
+            #expect(!strict.matches(URL(string: "https://case.test/x")!))
+            #expect(strict.matches(URL(string: "https://case.test/X")!))
+        }
+        let broken = try Userscript.read(Self.script(["@name B", "@include /[/"]))
+        #expect(!broken.matches(URL(string: "https://case.test/")!))
+        #expect(!broken.matches(URL(string: "https://case.test/")!))
+    }
+
     @Test func updatesThatAskForMoreAreTold() throws {
         let kept = try Userscript.read(Self.dislike)
         let same = try Userscript.read(Self.dislike.replacingOccurrences(of: "3.2.0", with: "3.3.0"))

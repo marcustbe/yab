@@ -251,6 +251,31 @@ struct SyncKitTests {
         #expect(j.pending().allSatisfy { $0.version == 1 })
     }
 
+    /// A removal the server took more than a month ago, of a record the
+    /// files don't hold, leaves the journal; a young one stays. The files
+    /// holding that id again later make a new record. Counting skips
+    /// removed rows.
+    @Test func reconcileLetsGoOfOldSentRemovals() throws {
+        kinds()
+        let j = try Journal(path: nil, device: "a")
+        let month = Clock.wallNow() - Journal.keepRemoved - 1000
+        func removed(_ id: String, at wall: Int64) -> Record {
+            var record = Record(collection: "test.mark", id: id)
+            record.set("title", .string(id), at: Stamp(wall: wall - 10, device: "b"))
+            record.remove(at: Stamp(wall: wall, device: "b"))
+            return record
+        }
+        _ = try j.receive([(removed("old", at: month), 3), (removed("young", at: Clock.wallNow() - 1000), 3),
+                           (removed("held", at: month), 3)])
+        try j.reconcile("test.mark", ["live": ["title": "Live"]])
+        #expect(j.livingCount("test.mark") == 1)
+        try j.reconcile("test.mark", ["live": ["title": "Live"], "held": ["title": "held"]])
+        #expect(j.record(.init(collection: "test.mark", id: "old")) == nil)
+        #expect(j.record(.init(collection: "test.mark", id: "young")) != nil)
+        #expect(j.living("test.mark").map(\.id) == ["held", "live"])
+        #expect(j.livingCount("test.mark") == 2)
+    }
+
     /// One chat's steps told to the journal, every chat's steps in it: only
     /// those under the chat's prefix are read and can go, a chat whose id
     /// only starts the same isn't touched, and a step given from outside the

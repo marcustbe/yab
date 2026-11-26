@@ -560,11 +560,15 @@ final class MailList: ObservableObject {
         if skipped != skippedToday { skippedToday = skipped }
         let card = sortedCard(counts)
         if card != sorted { sorted = card }
-        let dated = MailList.dated(MailCenter.shared.showing(account), now: MailClock.now)
-        // Its Got It hides it until something new is dated in it.
-        let seen = Set(Store.settings.stringArray(forKey: Self.todaySeenKey) ?? [])
-        let shown = dated.contains { !seen.contains(Self.seenKey($0)) } ? dated : []
-        if shown != today { today = shown }
+        // The day's line is on mail's page alone: read again as it comes
+        // back (mailCame), not at every change while you browse.
+        if !MailDesk.shared.away {
+            let dated = MailList.dated(MailCenter.shared.showing(account), now: MailClock.now)
+            // Its Got It hides it until something new is dated in it.
+            let seen = Set(Store.settings.stringArray(forKey: Self.todaySeenKey) ?? [])
+            let shown = dated.contains { !seen.contains(Self.seenKey($0)) } ? dated : []
+            if shown != today { today = shown }
+        }
         offerUp()
         // An agent that finished is off its row.
         let live = Set(Agents.shared.sessions.filter(\.state.live).map(\.id))
@@ -599,8 +603,11 @@ final class MailList: ObservableObject {
         var out: [Dated] = []
         for engine in engines {
             let store = engine.store
-            for (thread, sensed) in MailSplit.threads(.needs, in: store, now: now, limit: 300) {
-                guard let sensed, let due = sensed.due, due < horizon else { continue }
+            // Needs you's first 300, those naming a date alone read whole.
+            let ids = store.facts(now: now).lazy.filter { !$0.snoozed && MailSplit.of($0, now: now) == .needs }.prefix(300).filter(\.due).map(\.id)
+            let read = store.sensed(Array(ids))
+            for thread in store.threads(ids: Array(ids)) {
+                guard let sensed = read[thread.id], let due = sensed.due, due < horizon else { continue }
                 let who = thread.people.first.map { $0.said.components(separatedBy: " ").first ?? $0.said } ?? ""
                 // The model's few words when it read it; the rules' are the
                 // mail's first line, and the subject says it better.

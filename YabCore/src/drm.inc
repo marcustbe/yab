@@ -47,6 +47,29 @@ static NSString* DRMHookSource() {
             return info;
           });
         };
+        // A Chromium built without H.264 and AAC (stock CEF) can't play a
+        // YouTube live stream: it is sent in nothing else. Say so once, as a
+        // refused key system; Yab moves the tab to WebKit. Regular videos
+        // come in VP9 and Opus and stay. Read before the page can wrap it.
+        const types = globalThis.MediaSource?.isTypeSupported?.bind(MediaSource);
+        if (!types || types('video/mp4; codecs="avc1.42E01E"') || !/(^|\.)youtube\.com$/.test(location.hostname)) return;
+        let live = false;
+        const check = response => {
+          if (live || response?.videoDetails?.isLive !== true) return;
+          // The watch page only: a live preview playing on the home page stays.
+          if (!/^\/(watch|live\/)|\/live$/.test(location.pathname)) return;
+          live = true;
+          notify(JSON.stringify({keySystem:'codec.h264'}));
+        };
+        const player = () => { try { check(document.getElementById('movie_player')?.getPlayerResponse?.()); } catch {} };
+        const first = () => { check(globalThis.ytInitialPlayerResponse); player(); };
+        // Installed late into a page already shown: look now.
+        if (document.readyState === 'loading') addEventListener('DOMContentLoaded', first, {once: true}); else first();
+        document.addEventListener('yt-navigate-finish', event => {
+          check(event.detail?.response?.playerResponse);
+          setTimeout(player, 500);
+        }, true);
+        document.addEventListener('yt-player-updated', player, true);
       })())JS";
 }
 static void InstallDRM(Tab& tab, Completion done, bool runImmediately = false) {

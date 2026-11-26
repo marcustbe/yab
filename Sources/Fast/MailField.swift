@@ -467,10 +467,11 @@ extension Browser {
             for (id, title, keys, symbol) in commands where lower.isEmpty || title.lowercased().contains(lower) {
                 add("cmd." + id, title, "", .command(id: id, title: title), section: here, end: keys, symbol: symbol)
             }
-            // Threads that answer the words, from every account's store.
+            // Threads that answer the words, from every account's store, by
+            // its read-only look: a keystroke never waits behind the sync.
             if !words.isEmpty {
                 let found = MailCenter.shared.engines.values.flatMap { engine in
-                    engine.store.search(words, limit: 8).map { (engine.account, $0) }
+                    engine.store.off.search(words, limit: 8).map { (engine.account, $0) }
                 }.sorted { $0.1.last > $1.1.last }.prefix(8)
                 for (account, thread) in found {
                     let who = thread.people.first?.said ?? ""

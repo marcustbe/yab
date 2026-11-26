@@ -152,8 +152,10 @@ trap ran EXIT
 # own name (Store.name). The executable is yab in both.
 NAME="yab"
 if [ "$STEP" = "app" ]; then
-  DISPLAY_NAME="yab Dev"
-  USER_DISPLAY_NAME="Yab Dev"
+  # This fork's own build is Yap: its own name and the standard icon, still
+  # the development bundle id, so it keeps Yab Dev's data and never updates.
+  DISPLAY_NAME="Yap"
+  USER_DISPLAY_NAME="Yap"
   BUNDLE_ID="dev.serafim.fast.dev"
   if [ "${YAB_LAUNCH_PREVIEW:-}" = 1 ]; then
     BUNDLE_ID="dev.serafim.fast.launcharrival.dev"
@@ -318,8 +320,6 @@ build_icons() {
   # the alternates as macOS draws a bundle's own: tinted and clear included.
   if [ "$STEP" = "app" ] && [ -n "${YAB_BUNDLE_ICON:-}" ]; then
     cp -R "$YAB_BUNDLE_ICON" "$ICONS/yab.icon"
-  elif [ "$STEP" = "app" ]; then
-    cp -R "Icon/yab Dev.icon" "$ICONS/yab.icon"
   else
     cp -R Icon/yab.icon "$ICONS/yab.icon"
   fi

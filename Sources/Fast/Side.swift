@@ -967,7 +967,7 @@ struct SideBar: View {
                     .zIndex(held || resting == tab.id ? 1 : 0)
                     .transition(browser.tabsLineChanged
                         ? .asymmetric(insertion: .opacity.animation(Motion.keptShift), removal: .opacity.animation(Motion.keptFade).combined(with: .offset(y: -(SideBar.row + SideBar.gap)).animation(Motion.keptShift)))
-                        : .asymmetric(insertion: .identity, removal: .opacity.combined(with: .scale(scale: 0.96))))
+                        : .asymmetric(insertion: .identity, removal: .opacity)) // Yap: a fade, no shrink
                     // An open task's folder of many shows four, and says
                     // how many more wait under them (Folders.atOnce).
                     if let place, place.more > 0 {
@@ -3988,7 +3988,9 @@ struct SideRow: View {
 
     private func ink(hot: Bool) -> Color {
         if live || picked || calling { return Palette.ink }
-        return hot ? Palette.strong(on: tone).opacity(0.88) : Palette.muted(on: tone)
+        // Yap: the pointer doesn't change the name's ink; on dark glass the
+        // hover ink read grayer than the name at rest.
+        return Palette.muted(on: tone)
     }
 
     /// The name at rest, at rest with the slot at the end taken, and under
@@ -4302,6 +4304,7 @@ struct Door: View {
     @Environment(\.tone) private var tone
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.doorSize) private var size
+    @Environment(\.doorHover) private var hoverFill
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -4345,7 +4348,7 @@ struct Door: View {
         .focusable(false)
         .background(
             RoundedRectangle(cornerRadius: size.corner, style: .continuous)
-                .fill(on ? Palette.wash(on: tone) : (hovering ? Palette.hover(on: tone) : .clear))
+                .fill(on ? Palette.wash(on: tone) : (hovering ? hoverFill ?? Palette.hover(on: tone) : .clear))
         )
         .onHover { hovering = $0 }
         .background { if hold != nil || beside != nil { DoorHold.Anchor(open: hold, beside: beside, name: icon) } }
@@ -4479,7 +4482,13 @@ struct SideEdge: View {
                 if grabbed == nil {
                     browser.beginSideSize()
                     grabbed = prefs.sideWidth
-                    widthDetent = SidebarWidthDetent(width: prefs.sideWidth)
+                    // Yap: the stop where the head's sidebar door is about to
+                    // fold into "⋯", with the column on the left; else the
+                    // default width.
+                    let fold = ColumnHead.full(right: false, size: ColumnHead.doors(width: Metrics.sideMax, right: false),
+                                               showSidebarButton: prefs.sidebarButton)
+                    let stop = browser.flank == .left && prefs.sidebarButton && fold >= Metrics.sideMin ? fold : Metrics.side
+                    widthDetent = SidebarWidthDetent(width: prefs.sideWidth, stop: stop)
                     most = max(Metrics.sideMin, min(Metrics.sideMax, browser.columnMost))
                 }
                 let wanted = (grabbed ?? prefs.sideWidth) + travel * browser.flank.sign
@@ -4876,9 +4885,20 @@ private struct DoorSizeKey: EnvironmentKey {
     static let defaultValue = Door.Size()
 }
 
+private struct DoorHoverKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
 extension EnvironmentValues {
     var doorSize: Door.Size {
         get { self[DoorSizeKey.self] }
         set { self[DoorSizeKey.self] = newValue }
+    }
+    /// A door's ground under the pointer where it stands on no tone of its
+    /// own, the chat column's (Yap): the palette's opaque hover gray reads
+    /// as white on a see-through window.
+    var doorHover: Color? {
+        get { self[DoorHoverKey.self] }
+        set { self[DoorHoverKey.self] = newValue }
     }
 }

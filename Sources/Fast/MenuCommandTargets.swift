@@ -18,14 +18,19 @@ struct MenuCommandTarget {
         return Suggestion(key: title, title: keys, url: nil, kind: .page("menu:" + id))
     }
 
-    func score(_ text: String) -> Double? {
-        if matchesExactly(text) { return 4 }
+    func score(_ text: String) -> Double? { score(text, exact: matchesExactly(text)) }
+
+    /// `exact` is `matchesExactly(text)`, already worked out by the caller.
+    func score(_ text: String, exact: Bool) -> Double? {
+        if exact { return 4 }
         return Wording.score(text, title: ([title] + aliases).joined(separator: " "), words: "")
     }
 
-    func matchesExactly(_ text: String) -> Bool {
-        let typed = Command.normalizedName(text)
-        return ([title] + aliases).contains { Command.normalizedName($0) == typed }
+    func matchesExactly(_ text: String) -> Bool { matches(normalized: Command.normalizedName(text)) }
+
+    /// `typed` already passed through `Command.normalizedName`, once for every target.
+    func matches(normalized typed: String) -> Bool {
+        Command.normalizedName(title) == typed || aliases.contains { Command.normalizedName($0) == typed }
     }
 }
 
@@ -68,13 +73,20 @@ extension MenuCommands {
         guard browser.fieldGuest == nil else { return [] }
         let projects = ChatProjectCommands.targets(operation, in: browser)
         var out: [MenuCommandTarget] = []
-        func add(_ action: Command, _ id: String, _ title: String, _ aliases: [String] = [],
-                 symbol: String = "command", key: Shortcut.Action? = nil, opens: Bool = false,
+        // Checked before a target is built: with More Commands off, the
+        // rows it hides are not made at every key only to be dropped.
+        let more = browser.prefs.menuCommands
+        func wanted(_ action: Command) -> Bool {
+            (operation == nil || operation == action) && (more || MenuCommands.everyone.contains(action))
+        }
+        func add(_ action: Command, _ id: @autoclosure () -> String, _ title: @autoclosure () -> String,
+                 _ aliases: @autoclosure () -> [String] = [],
+                 symbol: String = "command", key: @autoclosure () -> Shortcut.Action? = nil, opens: Bool = false,
                  run: @escaping @MainActor (Browser) -> Void) {
-            guard operation == nil || operation == action else { return }
-            out.append(MenuCommandTarget(id: action.rawValue + ":" + id, operation: action,
-                                         title: title, aliases: aliases, symbol: symbol,
-                                         shortcut: key, opens: opens, run: run))
+            guard wanted(action) else { return }
+            out.append(MenuCommandTarget(id: action.rawValue + ":" + id(), operation: action,
+                                         title: title(), aliases: aliases(), symbol: symbol,
+                                         shortcut: key(), opens: opens, run: run))
         }
         func folderToggle(_ nest: Nest, id: String, name: String) {
             let action: Command = nest.open ? .closeFolder : .openFolder
@@ -174,7 +186,7 @@ extension MenuCommands {
                 }
             }
         }
-        if canMoveWindow(browser), let tab = browser.active {
+        if wanted(.moveToWindow), canMoveWindow(browser), let tab = browser.active {
             for destination in BrowserWindows.shared.openWindows()
                 where destination.browser !== browser && destination.browser.spaceID == browser.spaceID && !destination.browser.privateBrowsing {
                 add(.moveToWindow, destination.id.uuidString, "Move Tab to Window \(destination.title)", symbol: "macwindow") {
@@ -182,7 +194,7 @@ extension MenuCommands {
                 }
             }
         }
-        if browser.active.map({ !$0.isBlank }) == true {
+        if wanted(.developerPanel), browser.active.map({ !$0.isBlank }) == true {
             for pane in DevTab.allCases {
                 let route = pane.pane
                 // Console and Elements already have named Commands.

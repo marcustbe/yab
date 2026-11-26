@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// A `.user.js` file, read (docs/userscripts.md): its `==UserScript==`
 /// header, where it runs, and what it may do in the Keep card's one
@@ -195,12 +196,28 @@ struct Userscript: Equatable {
     func matches(_ url: URL) -> Bool {
         let href = url.absoluteString
         func test(_ rule: (String, String)) -> Bool {
-            guard let regex = try? NSRegularExpression(pattern: rule.0, options: rule.1.contains("i") ? [.caseInsensitive] : []) else { return false }
+            guard let regex = Self.compiled(rule) else { return false }
             return regex.firstMatch(in: href, range: NSRange(href.startIndex..., in: href)) != nil
         }
         let rules = runs
         return rules.include.contains(where: test) && !rules.exclude.contains(where: test)
     }
+
+    /// Each rule compiled once: matching runs per keystroke in the field,
+    /// per GM call and per tab on a `GM_setValue`. A pattern that doesn't
+    /// compile is kept as nil, as it matched nothing before.
+    private static func compiled(_ rule: (String, String)) -> NSRegularExpression? {
+        let ignoresCase = rule.1.contains("i")
+        let key = (ignoresCase ? "i" : "-") + rule.0
+        if let known = regexes.withLock({ $0[key] }) { return known }
+        let regex = try? NSRegularExpression(pattern: rule.0, options: ignoresCase ? [.caseInsensitive] : [])
+        regexes.withLock {
+            if $0.count >= 2000 { $0.removeAll() }
+            $0[key] = .some(regex)
+        }
+        return regex
+    }
+    private static let regexes = OSAllocatedUnfairLock<[String: NSRegularExpression?]>(initialState: [:])
 
     /// Where a pattern can run, for the card and for arming a tab.
     static func scope(_ pattern: String) -> Scope? {

@@ -1541,6 +1541,30 @@ final class MailDesk: ObservableObject {
     private func changed() {
         let span = MainBudget.begin("mail.changed"); defer { span?.end() }
         contactsStale = true
+        // Mail's space up in no window: read when it comes back (arrived),
+        // not at every change while you browse.
+        guard !away else {
+            stale = true
+            return
+        }
+        openChanged()
+        let seen = Set(rows.map(\.id))
+        let at = rows.indices.contains(sel) ? rows[sel] : nil
+        load(closing: true)
+        let came = rows.filter { !seen.contains($0.id) }.count
+        if screen == .list, let at, let now = rows.firstIndex(where: { $0.id == at.id }), now > 0, came > 0, !searching, !atTop {
+            fresh += came
+        }
+    }
+
+    /// Changes while mail was away, read on its way back (`arrived`).
+    private var stale = false
+    /// No window has mail's space up (none told yet: a test's desk, the bench's).
+    var away: Bool { browser != nil && !BrowserWindows.shared.browsers.contains(where: \.inMail) }
+
+    /// The thread open, as the stores have it now: newer mail in it, its
+    /// read statuses, its invitation's card and what is ready under it.
+    private func openChanged() {
         if screen == .thread, let open, let engine = MailCenter.shared.engines[open.account], !messages.isEmpty {
             let now = engine.store.off.messages(thread: open.thread)
             if now.count > messages.count, let last = now.last, !(last.from.address.lowercased() == engine.store.me.lowercased()) {
@@ -1554,13 +1578,6 @@ final class MailDesk: ObservableObject {
             for at in messages.indices where messages[at].reads != reads[messages[at].rfcID] {
                 messages[at].reads = reads[messages[at].rfcID]
             }
-        }
-        let seen = Set(rows.map(\.id))
-        let at = rows.indices.contains(sel) ? rows[sel] : nil
-        load(closing: true)
-        let came = rows.filter { !seen.contains($0.id) }.count
-        if screen == .list, let at, let now = rows.firstIndex(where: { $0.id == at.id }), now > 0, came > 0, !searching, !atTop {
-            fresh += came
         }
         // An invitation's answer went, or came from elsewhere: its card as it stands.
         if screen == .thread, !invites.isEmpty { refreshInvites() }
@@ -1625,8 +1642,12 @@ final class MailDesk: ObservableObject {
 
     /// Mail's space came up: the stores synced, the list read.
     func arrived() {
-        for engine in MailCenter.shared.engines.values { MailCenter.shared.run(engine) }
+        for engine in MailCenter.shared.engines.values { MailCenter.shared.run(engine, whole: true) }
         MailCenter.shared.pageInFront = true
+        if stale {
+            stale = false
+            openChanged()
+        }
         load()
         // Ready before they are wanted: who you write with for the search,
         // and web views for the first letter's mail.

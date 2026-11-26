@@ -327,6 +327,7 @@ final class Shield: ObservableObject {
         fitting.watched = false
         fitting.tally = []
         if let host, watching, Shield.learns, enabled, blocker(persistent: fitting.persistent) == nil, !hidingSites.isEmpty, !isOff(on: host), !QuietSites.hides(host, in: hidingSites) {
+            let before = quiet.sites[host]
             if let keys = quiet.visit(host, now: Date().timeIntervalSince1970) {
                 // Not compiled yet: the lists this once, and the page
                 // watched as any other.
@@ -338,7 +339,13 @@ final class Shield: ObservableObject {
             } else {
                 fitting.watched = true
             }
-            keep()
+            // Only what every visit stamps, when and a quiet site's count to
+            // its next page with the lists, can wait: not the whole table
+            // written to the settings on nearly every page.
+            var stamped = quiet.sites[host]
+            stamped?.last = before?.last ?? 0
+            stamped?.since = before?.since ?? 0
+            keep(within: before != nil && stamped == before ? 60 : 2)
         }
         fit(controller, for: host)
     }
@@ -400,14 +407,16 @@ final class Shield: ObservableObject {
         keep()
     }
 
-    private var keeping = false
+    /// When the table is next written: one write for every change before it.
+    private var keepAt: DispatchTime?
 
-    private func keep() {
-        guard !keeping else { return }
-        keeping = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self else { return }
-            keeping = false
+    private func keep(within wait: Double = 2) {
+        let due = DispatchTime.now() + wait
+        if let keepAt, keepAt <= due { return }
+        keepAt = due
+        DispatchQueue.main.asyncAfter(deadline: due) { [weak self] in
+            guard let self, keepAt == due else { return }
+            keepAt = nil
             Store.settings.set(try? JSONEncoder().encode(quiet), forKey: "shield.quiet")
         }
     }

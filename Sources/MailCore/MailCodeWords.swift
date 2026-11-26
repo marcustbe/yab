@@ -127,8 +127,19 @@ public enum MailCodeWords {
     private static func has(_ text: String, _ pattern: String) -> Bool {
         text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
+    /// Each pattern `capture` is given, made once.
+    private static let made = NSLock()
+    nonisolated(unsafe) private static var regexes: [String: NSRegularExpression] = [:]
+    private static func regex(_ pattern: String) -> NSRegularExpression? {
+        made.withLock {
+            if let kept = regexes[pattern] { return kept }
+            let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            regexes[pattern] = regex
+            return regex
+        }
+    }
     private static func capture(_ pattern: String, _ text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = regex(pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range(at: 1), in: text) else { return nil }
         return String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)

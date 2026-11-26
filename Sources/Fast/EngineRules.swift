@@ -34,8 +34,18 @@ struct EngineBuiltInRule: Identifiable, Equatable, Sendable {
 
     static let protectedVideo = "Protected video"
 
+    static let liveVideo = "Live video"
+
     /// Our own CEF has no Widevine and no Apple Pay: those go to WebKit.
-    static let all: [EngineBuiltInRule] = [
+    /// The stock CEF build (Yap) has no H.264 or AAC either: Twitch sends
+    /// nothing else, so its streams, clips and videos never played there.
+    static let all: [EngineBuiltInRule] = shipped + (ChromiumProcess.stockCEF ? withoutProprietaryCodecs : [])
+
+    static let withoutProprietaryCodecs: [EngineBuiltInRule] = [
+        .init(id: "twitch", name: "Twitch", domains: ["twitch.tv"], engine: .webKit, reason: liveVideo),
+    ]
+
+    private static let shipped: [EngineBuiltInRule] = [
         .init(id: "netflix", name: "Netflix", domains: ["netflix.com"], engine: .webKit, reason: protectedVideo),
         .init(id: "disneyplus", name: "Disney+", domains: ["disneyplus.com"], engine: .webKit, reason: protectedVideo),
         .init(id: "primevideo", name: "Prime Video", domains: ["primevideo.com"], engine: .webKit, reason: protectedVideo),

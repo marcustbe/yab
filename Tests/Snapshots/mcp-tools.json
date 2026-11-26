@@ -3049,7 +3049,7 @@
           "readOnlyHint" : false,
           "title" : "Run Steps"
         },
-        "description" : "Run JavaScript that drives tabs with the same tools, several steps in one call: loops over pages, forms filled in a go, a list scrolled until a row shows. Each method is the tool of the same name and goes through the same checks (Send, Pay and the like still wait for the user). Synchronous (await is fine and does nothing). Print with console.log; the value you return is printed too. A failed step throws with the tool's message.\n  const t = open(url)            \/\/ or tab(id), tabs()\n  t.snapshot({interactive})      \/\/ text; t.refs(\/Invite\/) → [{ref, line}], t.find('Save') → ref or null\n  t.locate(['Email', 'Save'])    \/\/ one look, every name at once: {Email: 'e4', Save: null}\n  t.eval(js) t.upload(ref, paths) t.download(ref)\n  open(url).opened is the page's first snapshot; tab() with no id is the tab last opened\n  t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)\n  t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)\n  t.dialog(accept, text) t.text() t.wait(forText) t.navigate(url) t.fetch(url) t.show() t.close()\n  sleep(ms), keep (an object that lasts between runs)\nEach action returns what changed on the page, as the tool does. At most 200 steps a run.\noutputLimit bounds printed text (8000 characters by default, 256–32000); print only the result you need.\nA promise that remains pending is an error; there are no background JavaScript tasks here.",
+        "description" : "Run JavaScript that drives tabs with the same tools, several steps in one call: loops over pages, forms filled in a go, a list scrolled until a row shows. Each method is the tool of the same name and goes through the same checks (Send, Pay and the like still wait for the user). Synchronous (await is fine and does nothing). Print with console.log; the value you return is printed too. A failed step throws with the tool's message.\n  const t = open(url)            \/\/ or tab(id), tabs()\n  t.snapshot({interactive, within})  \/\/ text; within: a CSS selector ('main') to read only that part\n  t.refs(\/Invite\/) → [{ref, refs, line}] in page order; t.find('Save') → the best ref or null\n  t.locate(['Email', 'Save'])    \/\/ one look, every name at once: {Email: 'e4', Save: null}\n  find and locate pick the exact name first (same case first), then a real control (button, link, textbox, tab, menuitem…) over a clickable wrapper row, then the shortest name; when several still tie they print a note with their refs. t.candidates('Save') → every match, best first: [{ref, refs, line}]\n  t.inspect('Publish Now' or a CSS selector, {limit}) \/\/ each match, hidden ones too: tag, role, name, ref, shown or what hides it, size, data-*\/aria-*\/disabled, ancestors\n  Rows alike side by side read as one: e218–e222 button \"New\" ×5 (each ref still works)\n  t.eval(js) t.upload(ref, paths) t.download(ref)\n  open(url).opened is the page's first snapshot; tab() with no id is the tab last opened\n  t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)\n  t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)\n  t.dialog(accept, text) t.text() t.wait(forText) t.navigate(url) t.fetch(url) t.show() t.close()\n  sleep(ms), keep (an object that lasts between runs)\n  native_context(query|{…}) native_actions(query) native_apply({action, target, arguments, requestId})\n  native_operation(id) native_undo(changeId): Yab's own settings, as parsed JSON\n  native_apply waits up to 30 seconds for the user's yes, then throws \"status: needs_user\" with its operationId\nEach action returns what changed on the page, as the tool does. At most 200 steps a run.\noutputLimit bounds printed text (8000 characters by default, 256–32000); print only the result you need.\nA promise that remains pending is an error; there are no background JavaScript tasks here.",
         "inputSchema" : {
           "properties" : {
             "code" : {
@@ -3168,9 +3168,12 @@
           "readOnlyHint" : true,
           "title" : "Take Screenshot"
         },
-        "description" : "A picture of a tab as it is now, for when the snapshot is not enough. Unavailable after card details have been entered in that tab; use snapshot instead.",
+        "description" : "A picture of a tab as it is now, for when the snapshot is not enough. Unavailable after card details have been entered in that tab; use snapshot instead. retina: true for a PNG at the screen's own pixels, up to 2560 on its long side, to read small type or check a design (about four times the tokens).",
         "inputSchema" : {
           "properties" : {
+            "retina" : {
+              "type" : "boolean"
+            },
             "tab" : {
               "description" : "Tab id, as `open` or `tabs` gave it",
               "type" : "string"
@@ -3395,11 +3398,19 @@
           "readOnlyHint" : true,
           "title" : "Read Page"
         },
-        "description" : "Read a web page in a browser tab as an accessibility tree with ref ids. interactive (default true) lists what can be clicked, typed into, hovered or scrolled, headings and status messages; false gives the whole page's text structure. ref narrows it to one element's subtree. Other sites' frames (payment forms) are read in place, their refs like f1e3. A ref keeps naming its element while it is on the page.",
+        "description" : "Read a web page in a browser tab as an accessibility tree with ref ids. interactive (default true) lists what can be clicked, typed into, hovered or scrolled, headings and status messages; false gives the whole page's text structure. ref narrows it to one element's subtree, within to a CSS selector's (main, form, [role=dialog]). Rows alike side by side read as one: e218–e222 button \"New\" ×5, each ref still usable. Other sites' frames (payment forms) are read in place, their refs like f1e3. A ref keeps naming its element while it is on the page. inspect: words or a CSS selector, answered instead of the tree with each match, hidden ones and those the tree leaves out too: tag, role, name, ref, shown or what hides it, size and place, data-*, aria-* and disabled, and its ancestors; limit caps the matches (10, at most 30).",
         "inputSchema" : {
           "properties" : {
+            "inspect" : {
+              "type" : "string"
+            },
             "interactive" : {
               "type" : "boolean"
+            },
+            "limit" : {
+              "maximum" : 30,
+              "minimum" : 1,
+              "type" : "integer"
             },
             "ref" : {
               "description" : "Element ref from the latest snapshot, e.g. e12",
@@ -3407,6 +3418,9 @@
             },
             "tab" : {
               "description" : "Tab id, as `open` or `tabs` gave it",
+              "type" : "string"
+            },
+            "within" : {
               "type" : "string"
             }
           },

@@ -15,6 +15,14 @@ struct PinnedCloseSelectionTests {
         body(browser)
     }
 
+    /// Where ⌘W on one of today's lands in Yap: the row below it among
+    /// today's, the row above when it was the last.
+    private func rowBelow(_ browser: Browser, _ tab: Tab) -> Tab? {
+        let row = browser.tabs.filter { $0.pin == nil && !$0.kept && !Switcher.agents($0) }
+        guard let at = row.firstIndex(where: { $0 === tab }) else { return nil }
+        return at + 1 < row.count ? row[at + 1] : at > 0 ? row[at - 1] : nil
+    }
+
     private func page(_ browser: Browser, _ name: String, pin: Bool = false, kept: Bool = false) -> Tab {
         let tab = browser.open(URL(string: "about:blank#\(name)")!, foreground: false)
         if pin { browser.pin(tab) }
@@ -134,7 +142,9 @@ struct PinnedCloseSelectionTests {
         }
     }
 
-    @Test func thePinJustBeforeWinsOverTodaysNeighbor() {
+    // Yap: one of today's closed lands on the row below it, not on the
+    // pin looked at just before (Arc's way).
+    @Test func todaysRowBelowWinsOverThePinJustBefore() {
         world { browser in
             let pin = page(browser, "pin", pin: true)
             let older = page(browser, "older")
@@ -142,30 +152,31 @@ struct PinnedCloseSelectionTests {
             browser.select(older)
             browser.select(pin)
             browser.select(closing)
+            let below = rowBelow(browser, closing)
             browser.close(closing)
-            #expect(browser.active === pin && !older.asleep)
+            #expect(below === older)
+            #expect(browser.active === below)
         }
     }
 
-    // As Arc's ⌘W (evals/close-order/close_order.py): one of today's just
-    // before is where closing goes, not the neighbor in the row.
-    @Test func todaysJustBeforeWinsOverTheNeighbor() {
+    // Yap: the row below, not the page of today's looked at just before.
+    @Test func theRowBelowWinsOverTodaysJustBefore() {
         world { browser in
             let pin = page(browser, "pin", pin: true)
             let first = page(browser, "first")
-            _ = page(browser, "neighbor")
+            let neighbor = page(browser, "neighbor")
             let closing = page(browser, "closing")
             browser.select(pin)
             browser.select(first)
             browser.select(closing)
+            #expect(rowBelow(browser, closing) === neighbor)
             browser.close(closing)
-            #expect(browser.active === first)
+            #expect(browser.active === neighbor)
         }
     }
 
-    // One step back only: on the tab ⌘W just landed on, ⌘W again takes the
-    // neighbor above, then below, as Arc does, not the page before that.
-    @Test func closingAgainTakesTheNeighborNotFurtherBack() {
+    // ⌘W again goes on down the row, then up from its end.
+    @Test func closingAgainGoesOnDownTheRow() {
         world { browser in
             let a = page(browser, "a")
             let b = page(browser, "b")
@@ -176,29 +187,26 @@ struct PinnedCloseSelectionTests {
             browser.select(d)
             browser.select(c)
             browser.close(c)
-            #expect(browser.active === d)
-            // The neighbor above d, or below when d heads the row; never a,
-            // the page before.
-            let row = browser.tabs
-            let at = row.firstIndex { $0 === d }!
-            let neighbor = at > 0 ? row[at - 1] : row[at + 1]
-            browser.close(d)
-            #expect(neighbor === b)
             #expect(browser.active === b)
+            browser.close(b)
+            #expect(browser.active === a)
+            browser.close(a)
+            #expect(browser.active === d)
         }
     }
 
-    // A tab opened behind counts as one just left, as Arc's ⌘W and ⌃Tab
-    // both have it.
-    @Test func aTabOpenedBehindIsWhereClosingGoes() {
+    // A tab opened behind lands on top of the row: closing the one in front
+    // still goes down the row, not to it.
+    @Test func aTabOpenedBehindDoesNotTakeTheClose() {
         world { browser in
             let before = page(browser, "before")
             let here = page(browser, "here")
             browser.select(before)
             browser.select(here)
-            let behind = page(browser, "behind")
+            _ = page(browser, "behind")
+            let below = rowBelow(browser, here)
             browser.close(here)
-            #expect(browser.active === behind)
+            #expect(browser.active === below)
         }
     }
 

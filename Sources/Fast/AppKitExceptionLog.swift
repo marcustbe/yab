@@ -8,6 +8,10 @@ enum AppKitExceptionLog {
     private static let lock = NSLock()
     private static var file: URL?
     private static var installed = false
+    /// Past this the log starts again beside `crash.log.previous`, one
+    /// generation kept: Crashes reads only its last 256 KB, and an
+    /// exception thrown in a loop once grew it without end.
+    static let most = 2 * 1_048_576
 
     @MainActor
     static func install(file: URL) {
@@ -48,6 +52,11 @@ enum AppKitExceptionLog {
         guard let file else { return }
         let line = "\(Date()): \(exception.name.rawValue): \(exception.reason ?? "?")\n"
             + exception.callStackSymbols.joined(separator: "\n") + "\n\n"
+        if let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber, size.intValue > most {
+            let previous = file.appendingPathExtension("previous")
+            try? FileManager.default.removeItem(at: previous)
+            try? FileManager.default.moveItem(at: file, to: previous)
+        }
         if let handle = FileHandle(forWritingAtPath: file.path) {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(line.utf8))

@@ -344,8 +344,15 @@ public enum MailPromise {
         var found: [MailPromised] = []
         var byThread: [String: [MailMessage]] = [:]
         var seen = Set<String>()
+        // A thread as it stood when read: one unchanged since gives the same
+        // promises and closes none, so it isn't read again.
+        let read = store.promisesRead
+        var marks: [String: String] = [:]
         for thread in store.threads(label: "SENT", limit: 200) + store.threads(label: "INBOX", limit: 200)
         where thread.last > since && seen.insert(thread.id).inserted {
+            let mark = "\(thread.last.timeIntervalSince1970)|\(thread.count)|\(thread.lastIsMine)|" + thread.labels.sorted().joined(separator: ",")
+            marks[thread.id] = mark
+            if read[thread.id] == mark { continue }
             let messages = store.messages(thread: thread.id).sorted { $0.date < $1.date }
             byThread[thread.id] = messages
             var last: MailPerson? = nil
@@ -384,6 +391,7 @@ public enum MailPromise {
                 changed = store.setPromise(promise, state: .done) || changed
             }
         }
+        store.promisesRead = marks
         return changed
     }
 

@@ -741,13 +741,21 @@ enum DiaScript {
         process.arguments = ["-e", source]
         let out = Pipe()
         process.standardOutput = out
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         do { try process.runValidated() } catch { return nil }
+        // Read while it runs: a few hundred tabs are more than the pipe
+        // holds, and osascript waited on a full pipe until the deadline.
+        final class Gathered: @unchecked Sendable { var data = Data() }
+        let gathered = Gathered(), read = DispatchSemaphore(value: 0), reader = out.fileHandleForReading
+        DispatchQueue.global(qos: .userInitiated).async {
+            gathered.data = reader.readDataToEndOfFile()
+            read.signal()
+        }
         let deadline = Date().addingTimeInterval(20)
         while process.isRunning, Date() < deadline { usleep(50_000) }
         if process.isRunning { process.terminate(); return nil }
-        guard process.terminationStatus == 0,
-              let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) else { return nil }
+        guard read.wait(timeout: .now() + 5) == .success, process.terminationStatus == 0,
+              let text = String(data: gathered.data, encoding: .utf8) else { return nil }
         return parse(text, names: names)
     }
 

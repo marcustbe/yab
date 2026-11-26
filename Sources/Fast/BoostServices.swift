@@ -28,7 +28,12 @@ final class BoostServices {
             run.task.cancel(); run.web.evaluateJavaScript("window.abortTick?.abort()", completionHandler: nil)
             run.web.stopLoading(); running.removeValue(forKey: id)
         }
-        if timer == nil {
+        // No plugin with a service: no timer waking the Mac every minute.
+        let wanted = Boosts.shared.records.contains { $0.enabled && Boosts.shared.packages[$0.id]?.plugin.service != nil }
+        if !wanted {
+            timer?.cancel()
+            timer = nil
+        } else if timer == nil {
             timer = Task { [weak self] in
                 while !Task.isCancelled {
                     self?.tick()

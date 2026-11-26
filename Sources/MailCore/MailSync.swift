@@ -533,7 +533,13 @@ public actor MailSync {
         try await fetch(ids, backfilled: backfilled, quiet: quiet) { gmail, id in try await gmail.message(id, full: full).map { [$0] } ?? [] }
     }
 
-    /// A few at a time (`width`), stored as they come. One gone from Gmail
+    /// How many fetched messages are stored together: one transaction, one
+    /// tally of their threads, where each its own kept the store's queue
+    /// busy through a first sync.
+    static let putShare = 40
+
+    /// A few at a time (`width`), stored as they come, a share at a time
+    /// (`putShare`, or what came within a second). One gone from Gmail
     /// between the list and the fetch is skipped, not the end of the sync.
     private func fetch(_ ids: [String], backfilled: Bool, quiet: Bool = false, width wide: Int? = nil,
                        _ one: @escaping @Sendable (MailGmail, String) async throws -> [MailMessage]) async throws {
@@ -546,20 +552,36 @@ public actor MailSync {
                     do { return try await one(gmail, id) } catch MailTrouble.status(404) { return [] }
                 }
             }
-            for _ in 0..<(wide ?? width) { next() }
-            while let messages = try await group.next() {
+            var held: [MailMessage] = []
+            var heldSince = Date()
+            func keep() throws {
+                defer { heldSince = Date() }
+                guard !held.isEmpty else { return }
                 // The store wouldn't take the page: stop here, so the sync
                 // comes back for it rather than going on past a hole.
-                guard store.put(messages, backfilled: backfilled) else { throw MailTrouble.store }
-                for message in messages { labelsMet.formUnion(message.labels) }
-                MailMemory.attached(to: store)?.later(messages)
+                guard store.put(held, backfilled: backfilled) else { throw MailTrouble.store }
+                MailMemory.attached(to: store)?.later(held)
+                held = []
                 if !quiet, let told, Date().timeIntervalSince(toldAt) > 2 {
                     toldAt = Date()
                     // What you did while mail came stays done on screen.
                     MailOps.layOver(store)
                     told()
                 }
-                next()
+            }
+            for _ in 0..<(wide ?? width) { next() }
+            do {
+                while let messages = try await group.next() {
+                    held += messages
+                    for message in messages { labelsMet.formUnion(message.labels) }
+                    if held.count >= Self.putShare || Date().timeIntervalSince(heldSince) > 1 { try keep() }
+                    next()
+                }
+                try keep()
+            } catch {
+                // What came before the trouble is kept, as it was one by one.
+                if error as? MailTrouble != .store { try? keep() }
+                throw error
             }
         }
     }

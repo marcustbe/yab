@@ -13,7 +13,7 @@ struct TransparencyTests {
         #expect(restored == paint)
         #expect(restored.color == "8DB6E6")
         let outside = Data(#"{"swatch":"custom","color":"8DB6E6","grain":false,"transparency":3}"#.utf8)
-        #expect(try JSONDecoder().decode(SpacePaint.self, from: outside).transparency == 1)
+        #expect(try JSONDecoder().decode(SpacePaint.self, from: outside).transparency == BackdropTransparency.most)
     }
 
     @Test func accessibilityAndInvalidValuesHaveAnOpaqueFallback() {
@@ -21,6 +21,7 @@ struct TransparencyTests {
         #expect(BackdropTransparency.opacity(.infinity) == 1)
         #expect(BackdropTransparency.opacity(-1) == 1)
         #expect(abs(BackdropTransparency.opacity(1) - 0.16) < 0.00001)
+        #expect(abs(BackdropTransparency.opacity(BackdropTransparency.most)) < 0.00001) // Yap: on to clear past 1
         #expect(BackdropTransparency.opacity(1, reduced: true) == 1)
     }
 
@@ -41,8 +42,9 @@ struct TransparencyTests {
         #expect(backdrop.glass.state == .active)
         #expect(backdrop.glass.alphaValue == 1)
         #expect(backdrop.subviews[0] === backdrop.glass)
-        #expect(backdrop.subviews[1] === backdrop.veiled)
-        #expect(backdrop.subviews[2] === backdrop.coating)
+        #expect(backdrop.subviews[1] === backdrop.blurred)
+        #expect(backdrop.subviews[2] === backdrop.veiled)
+        #expect(backdrop.subviews[3] === backdrop.coating)
         let expected = BackdropTransparency.opacity(1, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
         #expect(abs(Double(backdrop.coating.layer!.opacity) - expected) < 0.00001)
         #expect(backdrop.coating.layer?.backgroundColor == nil)

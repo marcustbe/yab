@@ -51,6 +51,23 @@ struct CookieKeeperTests {
         #expect(saved(chain)?.stores["first"]?.first?.value == "2")
     }
 
+    @MainActor @Test func looksSlowDownWhileNothingMovesAndStartOverWhenItDoes() async {
+        let (keeper, _) = keeper()
+        let now = Date()
+        func moved(_ jars: [String: [HTTPCookie]], _ at: Date) async -> Bool {
+            await withCheckedContinuation { done in keeper.keepLater(jars, at: at) { done.resume(returning: $0) } }
+        }
+        #expect(await moved(["first": [cookie("sid", "1")]], now))
+        #expect(!(await moved(["first": [cookie("sid", "1"), cookie("pref", "x", session: false)]], now.addingTimeInterval(30))))
+        #expect(await moved(["first": [cookie("sid", "2")]], now.addingTimeInterval(60)))
+        #expect(await moved([:], now.addingTimeInterval(90)))
+        var pace = KeptCookies.quickest
+        pace = KeptCookies.paced(pace, moved: false); #expect(pace == 60)
+        pace = KeptCookies.paced(pace, moved: false); #expect(pace == KeptCookies.slowest)
+        pace = KeptCookies.paced(pace, moved: false); #expect(pace == KeptCookies.slowest)
+        pace = KeptCookies.paced(pace, moved: true); #expect(pace == KeptCookies.quickest)
+    }
+
     @Test func writtenAgainAfterADay() {
         let (keeper, chain) = keeper()
         let now = Date()

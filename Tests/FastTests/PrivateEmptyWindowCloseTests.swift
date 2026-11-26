@@ -97,14 +97,17 @@ struct PrivateEmptyWindowCloseTests {
     }
 
     @Test(arguments: [BrowserWindowPurpose.normal, .privateOnly])
-    func anEmptyWindowFieldTogglesAndEscapeDismissesIt(_ purpose: BrowserWindowPurpose) throws {
+    func anEmptyWindowFieldStaysOnNewTabAndEscapeDismissesIt(_ purpose: BrowserWindowPurpose) throws {
         let target = try Fixture(purpose); defer { target.close() }
         let browser = target.browser
         browser.lay([])
         browser.activeID = nil
         browser.askNew()
         #expect(browser.fieldShowing)
+        // ⌘T keeps it (Yap); put away, it is put away.
         browser.pressNewTab()
+        #expect(browser.fieldShowing)
+        browser.dismiss()
         #expect(!browser.fieldShowing)
         // An unchanged empty column arriving through sync must not reopen it.
         browser.lay([])
@@ -117,7 +120,7 @@ struct PrivateEmptyWindowCloseTests {
         #expect(browser.fieldShowing && browser.typed.isEmpty)
         browser.typed = "unfinished search"
         browser.pressNewTab()
-        #expect(!browser.fieldShowing && browser.typed.isEmpty)
+        #expect(browser.fieldShowing && browser.typed.isEmpty)
         browser.pressNewTab()
         #expect(browser.fieldShowing && browser.typed.isEmpty)
         browser.dismiss()
@@ -387,7 +390,7 @@ struct PrivateEmptyWindowCloseTests {
         let browser = target.browser
         browser.askNew()
         Command.newTab.run(in: browser)
-        #expect(!browser.fieldShowing && browser.tabs.isEmpty)
+        #expect(browser.fieldShowing && browser.tabs.isEmpty)
         Command.newTab.run(in: browser)
         #expect(browser.fieldShowing && browser.tabs.isEmpty)
         browser.typed = "unfinished search"

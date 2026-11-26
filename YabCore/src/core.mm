@@ -195,6 +195,8 @@ struct Tab {
   double themeAttempt = 0;
   double width = 800, height = 600, scale = 1;
   NSString* lastLayer = nil;
+  // The compositor context last published from the window tree (0: none yet).
+  uint32_t layerContext = 0;
   OwnCEFSurface surface;
   bool externallyHosted = false;
   bool externalPage = false;
@@ -438,7 +440,7 @@ static void Eval(Tab& t, NSString* expression, int context, Completion completio
     completion(r, nil);
   });
 }
-static NSString* ScriptBridge(NSArray* names, NSString* world);
+static NSString* ScriptBridge(NSArray* names, NSString* world, NSArray* quiet = nil);
 static void WithWorld(std::string id, NSString* world, std::function<void(Tab&, int)> action, Completion failure) {
   auto i = tabs.find(id);
   if (i == tabs.end()) { failure(nil, @"Tab closed"); return; }
@@ -469,7 +471,7 @@ static void WithWorld(std::string id, NSString* world, std::function<void(Tab&, 
         // need the same authenticated binding before their first request.
         NSArray* names = j->second.scripts.relays[world];
         if (!names.count) { action(j->second, context); return; }
-        NSString* bridge = [NSString stringWithFormat:@"if(!globalThis.__yabScriptReply){%@}", ScriptBridge(names, world)];
+        NSString* bridge = [NSString stringWithFormat:@"if(!globalThis.__yabScriptReply){%@}", ScriptBridge(names, world, j->second.scripts.quiet[world])];
         Eval(j->second, bridge, context, [id, context, action, failure](NSDictionary*, NSString* error) {
           auto current = tabs.find(id);
           if (error || current == tabs.end()) { failure(nil, error ?: @"Tab closed"); return; }
@@ -716,8 +718,9 @@ class Observer : public CefDevToolsMessageObserver {
         auto frame = t->drmFrames.find(context);
         if (frame == t->drmFrames.end() || t->drmMainFrame.empty() || frame->second != t->drmMainFrame) return;
         NSDictionary* value = Decode(S(p, @"payload").UTF8String, [S(p, @"payload") lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
-        if ([S(value, @"keySystem") isEqual:@"com.widevine.alpha"])
-          Event(@"drm.unavailable", t, @{@"keySystem": @"com.widevine.alpha", @"url": Str(browser->GetMainFrame()->GetURL())});
+        NSString* keySystem = S(value, @"keySystem");
+        if ([keySystem isEqual:@"com.widevine.alpha"] || [keySystem isEqual:@"codec.h264"])
+          Event(@"drm.unavailable", t, @{@"keySystem": keySystem, @"url": Str(browser->GetMainFrame()->GetURL())});
         return;
       }
       auto w = t->contextNames.find(context);
@@ -744,6 +747,7 @@ class Observer : public CefDevToolsMessageObserver {
         auto current = tabs.find(id); if (current == tabs.end() || current->second.closing) return;
         current->second.domainsReady = !error;
         Mark("domains-ready", id);
+        AgentAttached(current->second);
         if (!error) ShieldSettle(id);
         if (!error && !current->second.internal) DragAttach(current->second);
         if (error) { Event(@"script.error", &current->second, @{@"message": error}); return; }
@@ -1459,6 +1463,7 @@ static size_t openWidgets = 0;
 // A window with no compositor callback: its context is read from its layers.
 [[maybe_unused]] static void PublishWindowSurface(Tab& tab) {
   uint32_t cid = Context(tab.native);
+  tab.layerContext = cid;
   NSRect page = tab.nativeExtensions || tab.fitPage ? ExtensionPageRect(tab.native) : NSZeroRect;
   NSDictionary* state = @{@"contextId": @(cid), @"width": @(tab.width), @"height": @(tab.height),
     @"pageX": @(page.origin.x), @"pageY": @(page.origin.y),
@@ -1495,6 +1500,9 @@ static void PollLayers() {
     if (tab.adopted && !tab.externalPage && (tab.nativeExtensions || tab.fitPage) && (!tab.documentPiP || tab.documentPiPSized))
       ResizeExtensionWindow(tab.native, tab.width, tab.height);
     if (!tab.themeReady && !tab.crashed && tab.browser && !tab.browser->IsLoading() && Now() - tab.themeAttempt > 0.5) InstallTheme(id);
+    // A window ordered out draws nothing, and showing it again (tab.visible)
+    // clears lastLayer: its published state can wait for that, not walk its tree.
+    if (tab.lastLayer && !tab.native.isVisible && !tab.documentPiP && !tab.fitPage && !tab.nativeExtensions) continue;
 #if YABCORE_OWNCEF_SURFACES
     if (tab.documentPiP && !tab.externalPage)
 #endif
@@ -1555,7 +1563,10 @@ static NSString* PollBusyReason() {
   for (auto& [id, tab] : tabs) {
     if (!tab.native) return @"unbound-window";
     if (!tab.healthToken.empty()) return @"health-probe";
-    if (!tab.externallyHosted) return @"unhosted-window";
+    // On stock CEF no tab is externally hosted. A shown window counts only
+    // until its compositor context is published; after that a change comes
+    // with a window notification, a show or a resize, all of which hurry.
+    if (!tab.externallyHosted && !tab.internal && tab.native.isVisible && (!tab.lastLayer || !tab.layerContext)) return @"unpublished-window";
     if (tab.nativeExtensions) return @"extension-window";
     if (tab.fitPage) return @"fitted-window";
     if (!tab.themeReady && !tab.crashed && tab.browser && !tab.browser->IsLoading() && tab.browser->HasDocument()) return @"theme";
@@ -2372,7 +2383,7 @@ static void Request(NSDictionary* request) {
     } else
 #endif
     if (!fitWindow) t.window->SetSize(CefSize((int)ceil(width), (int)ceil(height)));
-    t.lastLayer = nil;
+    t.lastLayer = nil; PollHurry();
     Reply(id, @{@"requestedScale": @(scale), @"actualScale": @(t.native.backingScaleFactor),
                 @"resizeAck": @(YABCORE_OWNCEF_SURFACES && serial.length > 0 && !t.documentPiP)});
 #if YABCORE_OWNCEF_SURFACES
@@ -2416,7 +2427,7 @@ static void Request(NSDictionary* request) {
       if (t.visible) { Conceal(t.native); [t.native orderFront:nil]; } else [t.native orderOut:nil];
     }
     }
-    t.lastLayer = nil;
+    t.lastLayer = nil; PollHurry();
 #if YABCORE_OWNCEF_SURFACES
     PublishOwnCEFSurface(t);
 #endif

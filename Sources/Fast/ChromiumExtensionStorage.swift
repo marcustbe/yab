@@ -82,6 +82,19 @@ enum ChromiumExtensionStorage {
         return known.areas == nil || chromiumStamp(id, profile: profile) != known.chromiumStamp || webKitStamp(folder) != known.webKitStamp
     }
 
+    /// `moved`, its file reads off the main thread: the sweep asks it of
+    /// every extension that is on, every 20 s while WebKit runs one.
+    static func movedSoon(_ id: String, profile: String, folder: URL) async -> Bool {
+        let file = shadowFile(id, profile: profile)
+        let root = Store.file("Chromium").appendingPathComponent("space-" + profile)
+        return await Task.detached(priority: .utility) {
+            let known = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Shadow.self, from: $0) } ?? Shadow()
+            let chromium = areas.compactMap { _, _, name in newest(root.appendingPathComponent(name).appendingPathComponent(id)) }.max() ?? 0
+            let webKit = areas.flatMap { _, name, _ in [name, name + "-wal"] }.compactMap { stamp(folder.appendingPathComponent($0)) }.max() ?? 0
+            return known.areas == nil || chromium != known.chromiumStamp || webKit != known.webKitStamp
+        }.value
+    }
+
     /// WebKit's rows, each value already JSON text. Nil with no database.
     nonisolated static func rows(_ file: URL) -> [(key: String, value: String)]? {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
@@ -280,11 +293,8 @@ final class ChromiumExtensionPage {
         tab.delegate = events
         tab.page.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
         tab.go(to: manifest)
-        for _ in 0..<100 {
-            if events.failed { break }
-            if events.finished, !tab.page.isLoading, tab.page.url?.host == id { return }
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        let tab = tab
+        if await events.load(within: 10, ready: { !tab.page.isLoading && tab.page.url?.host == id }) { return }
         tab.close()
         throw EngineStorageError.noDocument
     }

@@ -39,6 +39,9 @@ enum Band {
     /// window's 18 less the capsule's 15. With no foot it hugs the
     /// column's corner, the two curves sharing a center.
     static let edge: CGFloat = Radius.window - foot
+    /// In from the column's sides it keeps the column's own margin, level
+    /// with the rows and the foot's buttons; the edge above is its bottom.
+    static var side: CGFloat { SideBar.margin }
     /// Its bottom corners: the capsule's half height, as its top ones, one
     /// whole capsule; open, the card's top ones are the card's.
     static let foot: CGFloat = row / 2
@@ -146,10 +149,10 @@ struct BandSlot: View {
 
     var body: some View {
         if prefs.showsPlayer {
-            let rest = max(0, column - 2 * edge)
+            let rest = max(0, column - 2 * Band.side)
             PlayerBand(player: player, rest: rest, trailing: trailing)
                 .frame(width: max(rest, Band.minCard), height: Band.reach)
-                .padding(trailing ? .trailing : .leading, edge)
+                .padding(trailing ? .trailing : .leading, Band.side)
                 .padding(.bottom, Band.base(edge: edge, foot: foot))
         }
     }

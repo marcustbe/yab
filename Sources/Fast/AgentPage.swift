@@ -245,21 +245,35 @@ enum AgentPage {
     /// The page as an agent reads it: the tree, other sites' frames read in
     /// their own documents and put where they sit, and, with `since`, only
     /// what changed from the last look.
-    static func read(_ tab: Tab, interactive: Bool, ref: String?, since: Bool,
+    /// `within` reads one part (a CSS selector); `inspect` answers with
+    /// what matches a text or selector, hidden or not, instead of the tree.
+    static func read(_ tab: Tab, interactive: Bool, ref: String?, since: Bool, within: String? = nil, inspect: String? = nil, limit: Int? = nil,
                      takeMemoryNotice: @escaping @MainActor () -> String?, _ done: @escaping @MainActor ([String: Any]) -> Void) {
         Task { @MainActor in
             do {
                 if try await AgentPDF.isDocument(tab.page) { AgentPDF.read(tab, snapshot: true, done: done) }
-                else { readHTML(tab, interactive: interactive, ref: ref, since: since, takeMemoryNotice: takeMemoryNotice, done) }
+                else { readHTML(tab, interactive: interactive, ref: ref, since: since, within: within, inspect: inspect, limit: limit,
+                                takeMemoryNotice: takeMemoryNotice, done) }
             } catch { done(["error": error.localizedDescription]) }
         }
     }
 
-    private static func readHTML(_ tab: Tab, interactive: Bool, ref: String?, since: Bool,
+    private static func readHTML(_ tab: Tab, interactive: Bool, ref: String?, since: Bool, within: String?, inspect query: String?, limit: Int?,
                                  takeMemoryNotice: @escaping @MainActor () -> String?,
                                  _ done: @escaping @MainActor ([String: Any]) -> Void) {
         let key = ObjectIdentifier(tab)
         if let question = asked[key] { done(["dialog": question.said, "url": tab.address?.absoluteString ?? "", "title": tab.title]); return }
+        if let query, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            run(tab, inspect, ["query": query, "limit": min(max(limit ?? 10, 1), 30)]) { result in
+                guard case .success(let value) = result, let out = value as? [String: Any] else {
+                    if case .failure(let error) = result { done(["error": error.localizedDescription]) } else { done(["error": "no answer"]) }
+                    return
+                }
+                done(out)
+            }
+            return
+        }
+        let within = ref == nil || ref == "" ? within.flatMap { $0.isEmpty ? nil : $0 } : nil
         // A ref inside a frame reads that frame.
         if let ref, !ref.isEmpty, case let (frame?, k?) = locate(tab, ref) {
             run(tab, snapshot, ["interactive": interactive, "ref": ref, "prefix": "f\(k)"], frame: frame) { result in
@@ -268,7 +282,8 @@ enum AgentPage {
             }
             return
         }
-        run(tab, snapshot, ["interactive": interactive, "ref": ref.map { $0.isEmpty ? NSNull() : $0 as Any } ?? NSNull(), "prefix": ""]) { result in
+        run(tab, snapshot, ["interactive": interactive, "ref": ref.map { $0.isEmpty ? NSNull() : $0 as Any } ?? NSNull(), "prefix": "",
+                            "within": within ?? NSNull()]) { result in
             switch result {
             case .failure(let error):
                 done(["error": error.localizedDescription, "url": tab.address?.absoluteString ?? ""])
@@ -285,7 +300,8 @@ enum AgentPage {
                     if let notice = takeMemoryNotice() {
                         out["alerts"] = [out["alerts"] as? String, notice].compactMap { $0 }.joined(separator: "\n")
                     }
-                    guard ref == nil || ref == "" else { done(out); return }
+                    // One part read isn't the page's last look: no diff from it.
+                    guard ref == nil || ref == "", within == nil else { done(out); return }
                     // The tree is compared with the last one read the same
                     // way; the words with the last look of any kind, so a
                     // full read in between loses nothing.
@@ -454,14 +470,38 @@ enum AgentPage {
       // hasn't changed keeps its name, so a model can act on what a diff
       // said without reading the page again. Only the gone are forgotten.
       for (const [k, el] of S.refs) if (!el.isConnected) S.refs.delete(k);
+      // Marks outlive their refs to find a redrawn twin (act), but not
+      // without end: past 4000, the oldest of the gone are let go.
+      if (S.marks && S.marks.size > 4000) for (const k of S.marks.keys()) { if (S.marks.size <= 3000) break; if (!S.refs.has(k)) S.marks.delete(k); }
       S.frames = new Map();
+      // Only one part of the page: `main`, a form, a dialog.
+      if (typeof within === 'string' && within) {
+        let part = null;
+        try { part = document.querySelector(within); } catch (e) { return { error: 'within: ' + within + " isn't a CSS selector" }; }
+        if (!part) return { error: 'within: nothing on the page matches ' + within };
+        root = part;
+      }
+    }
+    // An element's words as act's `mark.words` compares them (aria-label or
+    // textContent, spaces folded, 120 letters), read only as far as that
+    // needs: a card's or row's whole subtree isn't copied for 120 letters.
+    function markWords(el) {
+      const label = el.getAttribute('aria-label');
+      if (label) return label.replace(/\\s+/g, ' ').trim().slice(0, 120);
+      const walk = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let raw = '';
+      while (walk.nextNode()) {
+        raw += walk.currentNode.nodeValue;
+        if (raw.length > 200 && raw.replace(/\\s+/g, ' ').trimStart().length > 120) break;
+      }
+      return raw.replace(/\\s+/g, ' ').trim().slice(0, 120);
     }
     function refFor(el) {
       let id = S.ids.get(el);
       if (!id || S.refs.get(id) !== el) { id = P + 'e' + (++S.n); S.ids.set(el, id); }
       S.refs.set(id, el);
       // What it was, for finding it again if the page redraws it (act).
-      (S.marks ||= new Map()).set(id, { tag: el.tagName, words: (el.getAttribute('aria-label') || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 120) });
+      (S.marks ||= new Map()).set(id, { tag: el.tagName, words: markWords(el) });
       return id;
     }
     const lines = [];
@@ -480,18 +520,26 @@ enum AgentPage {
     // What opens on hover: the part of every `…:hover …` rule before the
     // hover, the element a pointer has to rest on. Menus built this way
     // have nothing else that says they are there.
+    // The selectors are read from the style sheets once per document, again
+    // only when a sheet or a rule comes or goes; the elements every time.
     const HOVER = new Set();
     try {
-      const sels = [];
-      const take = rules => { for (const r of rules) { if (sels.length > 300) return; if (r.cssRules && !r.selectorText) take(r.cssRules); else if (r.selectorText && r.selectorText.includes(':hover')) sels.push(r.selectorText); } };
-      for (const sh of document.styleSheets) { try { take(sh.cssRules); } catch (e) {} }
-      for (const sel of sels) for (const part of sel.split(',')) {
-        const at = part.indexOf(':hover');
-        if (at < 0) continue;
-        const rest = part.slice(at + 6).trim();
-        if (!rest || /^[:\\[]/.test(rest)) continue;  // hover restyles itself only: nothing appears
-        const before = part.slice(0, at).trim();
-        if (!before) continue;
+      const shape = [...document.styleSheets].map(sh => { try { return sh.cssRules.length; } catch (e) { return -1; } }).join(',');
+      if (!S.hover || S.hover.doc !== document || S.hover.shape !== shape) {
+        const sels = [], befores = [];
+        const take = rules => { for (const r of rules) { if (sels.length > 300) return; if (r.cssRules && !r.selectorText) take(r.cssRules); else if (r.selectorText && r.selectorText.includes(':hover')) sels.push(r.selectorText); } };
+        for (const sh of document.styleSheets) { try { take(sh.cssRules); } catch (e) {} }
+        for (const sel of sels) for (const part of sel.split(',')) {
+          const at = part.indexOf(':hover');
+          if (at < 0) continue;
+          const rest = part.slice(at + 6).trim();
+          if (!rest || /^[:\\[]/.test(rest)) continue;  // hover restyles itself only: nothing appears
+          const before = part.slice(0, at).trim();
+          if (before) befores.push(before);
+        }
+        S.hover = { doc: document, shape, befores };
+      }
+      for (const before of S.hover.befores) {
         try { for (const el of document.querySelectorAll(before)) HOVER.add(el); } catch (e) {}
       }
     } catch (e) {}
@@ -703,6 +751,28 @@ enum AgentPage {
       for (const c of el.childNodes) walk(c, next);
     }
     walk(root, 0);
+    // Rows alike side by side, a queue's dozens of "New" buttons, read as
+    // one: e218–e222 button "New" ×5. Each ref still names its element;
+    // a row that holds others is never folded.
+    function fold(ls) {
+      const out = [];
+      const row = l => l.match(/^( *)((?:f\\d+)?e(\\d+)) (.*)$/);
+      for (let i = 0; i < ls.length;) {
+        const m = row(ls[i]);
+        let j = i + 1;
+        while (m && j < ls.length) { const n = row(ls[j]); if (!n || n[1] !== m[1] || n[4] !== m[4]) break; j++; }
+        if (m && j < ls.length && j - 1 > i && ls[j].match(/^ */)[0].length > m[1].length) j--;
+        if (!m || j - i < 3) { out.push(ls[i]); i++; continue; }
+        const run = ls.slice(i, j).map(row);
+        const pre = m[2].slice(0, m[2].length - m[3].length);
+        const steps = run.every((r, k) => r[2] === pre + (+m[3] + k));
+        const refs = steps ? m[2] + '–' + run[run.length - 1][2] : run.map(r => r[2]).join(',');
+        out.push(m[1] + refs + ' ' + m[4] + ' ×' + run.length);
+        i = j;
+      }
+      return out;
+    }
+    const folded = fold(lines);
     // What a person has to do rather than an agent.
     let needs = '';
     // The page's own frames of its site count too: a sign-in form in an
@@ -751,7 +821,142 @@ enum AgentPage {
       const all = (document.body ? document.body.innerText : '') || '';
       return { tree: 'document (' + document.contentType + ')\\n' + all.slice(0, LIMIT), truncated: all.length > LIMIT, needs, url: location.href, title: document.title, said, frames: [] };
     }
-    return { tree: lines.join('\\n'), truncated: cut, needs, sso, url: location.href, title: document.title, said, frames, hidden };
+    return { tree: folded.join('\\n'), truncated: cut, needs, sso, url: location.href, title: document.title, said, frames, hidden };
+    """
+
+    /// What matches a text or a CSS selector, hidden or not, in or out of
+    /// the snapshot: where it sits, whether it shows and what hides it.
+    /// For a button the tree leaves out, not a walker of the agent's own.
+    static let inspect = """
+    const S = (globalThis.__yab ||= { n: 0, refs: new Map() });
+    S.ids ||= new WeakMap();
+    const q = String(query).trim(), lq = q.toLowerCase(), max = limit;
+    const norm = t => (t || '').replace(/\\s+/g, ' ').trim();
+    const cut = (t, n) => { t = norm(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+    const parent = el => el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+    const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK']);
+    // Every element, open shadow roots too.
+    const all = [];
+    (function gather(root) {
+      for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) gather(el.shadowRoot); }
+    })(document);
+    let how = 'text', hits = [];
+    try {
+      const picked = all.filter(el => el.matches(q));
+      if (picked.length) { how = 'selector'; hits = picked; }
+    } catch (e) {}
+    if (how === 'text') {
+      const said = el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('placeholder'), el.getAttribute('alt'),
+        el.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(el.type) ? el.value : ''].filter(Boolean).join(' ').toLowerCase();
+      const holds = el => norm(el.textContent).toLowerCase().includes(lq);
+      const seen = new Set();
+      for (const el of all) {
+        if (SKIP.has(el.tagName) || el.closest('svg') && el.tagName.toLowerCase() !== 'svg') continue;
+        const own = said(el).includes(lq);
+        // The deepest element whose words hold it, or one named for it.
+        if (!own && !(holds(el) && ![...el.children].some(holds))) continue;
+        // A label inside a control is the control.
+        let hit = el;
+        const control = el.closest('button,a[href],[role],input,select,textarea,summary,label');
+        if (control && control !== el && norm(control.textContent) === norm(el.textContent)) hit = control;
+        if (!seen.has(hit)) { seen.add(hit); hits.push(hit); }
+      }
+      // Exact words first, then the page's order.
+      const exact = el => norm(el.getAttribute('aria-label') || el.textContent).toLowerCase() === lq ? 0 : 1;
+      hits = hits.map((el, i) => [el, i]).sort((a, b) => exact(a[0]) - exact(b[0]) || a[1] - b[1]).map(x => x[0]);
+    }
+    const ROLES = { A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox', IMG: 'img', SUMMARY: 'button',
+      H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading', DIALOG: 'dialog',
+      NAV: 'navigation', MAIN: 'main', FORM: 'form', LI: 'listitem', OPTION: 'option' };
+    function role(el) {
+      if (el.getAttribute('role')) return el.getAttribute('role').split(' ')[0];
+      if (el.tagName === 'INPUT') return /^(button|submit|reset|image)$/i.test(el.type) ? 'button' : el.type === 'checkbox' || el.type === 'radio' ? el.type : 'textbox';
+      if (el.tagName === 'A' && !el.hasAttribute('href')) return '';
+      return ROLES[el.tagName] || '';
+    }
+    function named(el) {
+      const label = el.getAttribute('aria-label');
+      if (label) return cut(label, 80);
+      const by = el.getAttribute('aria-labelledby');
+      if (by) { const t = by.split(' ').map(id => document.getElementById(id)).filter(Boolean).map(e => e.textContent).join(' '); if (norm(t)) return cut(t, 80); }
+      if (el.tagName === 'IMG') return cut(el.alt, 80);
+      if (el.labels && el.labels.length) return cut(el.labels[0].textContent, 80);
+      if (el.tagName === 'INPUT') return cut(el.value || el.placeholder, 80);
+      return cut(el.innerText || el.textContent || el.title, 80);
+    }
+    // Why it doesn't show: its own style or an ancestor's.
+    function hider(el) {
+      for (let e = el, own = true; e && e.nodeType === 1; e = parent(e), own = false) {
+        const s = getComputedStyle(e);
+        const why = s.display === 'none' ? 'display:none' : s.visibility === 'hidden' || s.visibility === 'collapse' ? 'visibility:' + s.visibility
+          : +s.opacity === 0 ? 'opacity:0' : s.contentVisibility === 'hidden' ? 'content-visibility:hidden'
+          : e.hasAttribute('hidden') ? 'hidden attribute' : e.tagName === 'DETAILS' && !e.open && !own ? 'closed details' : '';
+        if (why) return why + (own ? '' : ' on ' + tag(e));
+      }
+      return '';
+    }
+    function tag(e) {
+      let t = e.tagName.toLowerCase();
+      if (e.id && e.id.length < 40) t += '#' + e.id;
+      const tid = e.getAttribute('data-testid'); if (tid) t += '[data-testid=' + cut(tid, 40) + ']';
+      const r = e.getAttribute('role'); if (r) t += '[role=' + r + ']';
+      if (e.getAttribute('aria-hidden') === 'true') t += '[aria-hidden]';
+      return t;
+    }
+    // An element's words as act's `mark.words` compares them (aria-label or
+    // textContent, spaces folded, 120 letters), read only as far as that
+    // needs: a card's or row's whole subtree isn't copied for 120 letters.
+    function markWords(el) {
+      const label = el.getAttribute('aria-label');
+      if (label) return label.replace(/\\s+/g, ' ').trim().slice(0, 120);
+      const walk = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let raw = '';
+      while (walk.nextNode()) {
+        raw += walk.currentNode.nodeValue;
+        if (raw.length > 200 && raw.replace(/\\s+/g, ' ').trimStart().length > 120) break;
+      }
+      return raw.replace(/\\s+/g, ' ').trim().slice(0, 120);
+    }
+    function refOf(el, visible) {
+      let id = S.ids.get(el);
+      if (id && S.refs.get(id) === el) return id;
+      if (!visible) return '';
+      id = 'e' + (++S.n); S.ids.set(el, id); S.refs.set(id, el);
+      (S.marks ||= new Map()).set(id, { tag: el.tagName, words: markWords(el) });
+      return id;
+    }
+    const out = [];
+    let size = 0;
+    for (const el of hits.slice(0, max)) {
+      const b = el.getBoundingClientRect();
+      const why = hider(el);
+      const sized = b.width > 0 && b.height > 0;
+      const visible = !why && sized;
+      const r = role(el), n = named(el), ref = refOf(el, visible);
+      const lines = [(out.length + 1) + '. <' + el.tagName.toLowerCase() + '>' + (r ? ' ' + r : '') + (n ? ' "' + n.replace(/"/g, "'") + '"' : '') + (ref ? ' ' + ref : '')];
+      const where = Math.round(b.width) + '×' + Math.round(b.height) + ' at ' + Math.round(b.left) + ',' + Math.round(b.top);
+      const off = sized && (b.bottom < 0 || b.right < 0 || b.top > innerHeight || b.left > innerWidth) ? ', off screen' : '';
+      lines.push('   ' + (visible ? 'shown, ' + where + off : 'hidden: ' + (why || 'no size') + ', ' + where));
+      const attrs = [];
+      for (const a of el.attributes) {
+        if (!/^(data-|aria-)/.test(a.name) && !['id', 'name', 'type', 'disabled', 'hidden', 'tabindex', 'href', 'role', 'class', 'inert'].includes(a.name)) continue;
+        attrs.push(a.value === '' ? a.name : a.name + '="' + cut(a.value, a.name === 'class' ? 60 : 50).replace(/"/g, "'") + '"');
+        if (attrs.length >= 14) { attrs.push('…'); break; }
+      }
+      if (el.disabled && !el.hasAttribute('disabled')) attrs.push('disabled (by its fieldset)');
+      if (attrs.length) lines.push('   ' + attrs.join(' '));
+      const chain = [];
+      for (let e = parent(el); e && e !== document.documentElement && chain.length < 10; e = parent(e)) chain.push(tag(e));
+      if (chain.length) lines.push('   in: ' + chain.join(' < '));
+      const text = lines.join('\\n');
+      if (size + text.length > 12000) break;
+      out.push(text); size += text.length + 1;
+    }
+    const head = hits.length
+      ? hits.length + ' match' + (hits.length === 1 ? '' : 'es') + ' for ' + (how === 'selector' ? 'the selector ' : '') + JSON.stringify(q)
+        + (out.length < hits.length ? ', the first ' + out.length + ' shown' : '')
+      : 'Nothing on the page matches ' + JSON.stringify(q) + ' (as words or a CSS selector). Frames of other sites are not searched.';
+    return { tree: head + (out.length ? '\\n\\n' + out.join('\\n') : ''), url: location.href, title: document.title };
     """
 
     /// The page's text as a person sees it: innerText less the words

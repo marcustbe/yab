@@ -98,8 +98,12 @@ final class PageStills {
     /// Owners whose still stands for a page built again in its place
     /// (`rehome(loose:)`), matched by `Key.looseRefusal`.
     private var loose: Set<UUID> = []
-    /// Bumped by `forget`: a picture asked for before it is dropped on arrival.
-    private var epochs: [UUID: Int] = [:]
+    /// Set by `forget` to the next `forgets`: a picture asked for before it
+    /// is dropped on arrival. Kept a minute, long past any picture on its
+    /// way, then let go: one owner a navigation grew it for the whole run.
+    private var epochs: [UUID: (epoch: Int, at: CFTimeInterval)] = [:]
+    private var forgets = 0
+    private func epoch(_ owner: UUID) -> Int { epochs[owner]?.epoch ?? 0 }
     /// Pictures asked for and not yet back, by owner.
     private var asked: [UUID: CFTimeInterval] = [:]
     /// The tabs a switch is likely to go to next: the space on screen and
@@ -244,7 +248,7 @@ final class PageStills {
         // two tabs pictures each once, not on every switch.
         if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < 2 { return }
         asked[owner] = now
-        let epoch = epochs[owner, default: 0]
+        let epoch = self.epoch(owner)
         let configuration = WKSnapshotConfiguration()
         // What it shows now: a page leaving the window draws no more.
         configuration.afterScreenUpdates = false
@@ -259,7 +263,7 @@ final class PageStills {
                 // would draw it again on this thread).
                 guard let image, let rep = image.representations.first,
                       let picture = rep.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                      self.epochs[owner, default: 0] == epoch else {
+                      self.epoch(owner) == epoch else {
                     self.failed += 1
                     return
                 }
@@ -268,7 +272,7 @@ final class PageStills {
                     let surface = PageStills.surface(from: picture, pixels: pixels)
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            guard let surface, self.epochs[owner, default: 0] == epoch else {
+                            guard let surface, self.epoch(owner) == epoch else {
                                 self.failed += 1
                                 return
                             }
@@ -303,7 +307,7 @@ final class PageStills {
         // again with the same view of the same page takes no new one.
         if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < 30 { return }
         asked[owner] = now
-        let epoch = epochs[owner, default: 0]
+        let epoch = self.epoch(owner)
         let pixels = CGSize(width: (key.size.width * key.scale).rounded(), height: (key.size.height * key.scale).rounded())
         // The page was just pictured whole as it is now, for the tone's look
         // after the scroll that brought this still (ChromiumPage.RecentWhole):
@@ -315,7 +319,7 @@ final class PageStills {
                     .cgImage(forProposedRect: nil, context: nil, hints: nil)
                 let surface = picture.flatMap { Self.surface(from: $0, pixels: pixels) }
                 DispatchQueue.main.async {
-                    guard self.epochs[owner, default: 0] == epoch else { return }
+                    guard self.epoch(owner) == epoch else { return }
                     self.asked[owner] = nil
                     guard let surface, matches() else { self.failed += 1; return }
                     self.captures += 1
@@ -330,7 +334,7 @@ final class PageStills {
         // Asked now, ahead of the page's hide (the stage calls this before the
         // page leaves it): Chromium pictures a page only while it is shown.
         page.snapshotInOrder(PageShot(afterUpdates: false, brief: true)) { [weak self] image, _ in
-            guard let self, self.epochs[owner, default: 0] == epoch, matches() else { return }
+            guard let self, self.epoch(owner) == epoch, matches() else { return }
             self.asked[owner] = nil
             guard let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                 self.failed += 1
@@ -339,7 +343,7 @@ final class PageStills {
             self.queue.async {
                 let surface = Self.surface(from: picture, pixels: pixels)
                 DispatchQueue.main.async {
-                    guard let surface, self.epochs[owner, default: 0] == epoch, matches() else { return }
+                    guard let surface, self.epoch(owner) == epoch, matches() else { return }
                     self.captures += 1
                     self.captureMs.append((CACurrentMediaTime() - now) * 1000)
                     if self.captureMs.count > 200 { self.captureMs.removeFirst(100) }
@@ -424,7 +428,10 @@ final class PageStills {
     /// The page went somewhere else, slept or closed: its still is no
     /// longer it, and a picture still on its way is not either.
     func forget(_ owner: UUID) {
-        epochs[owner, default: 0] += 1
+        let now = CACurrentMediaTime()
+        if epochs.count >= 256 { epochs = epochs.filter { now - $0.value.at < 60 } }
+        forgets += 1
+        epochs[owner] = (forgets, now)
         asked[owner] = nil
         drop(owner)
     }

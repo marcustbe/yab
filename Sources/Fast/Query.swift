@@ -318,8 +318,8 @@ enum Command: String, CaseIterable {
         case .newTabInFolder: return "New Tab in Folder"
         case .pullRequestsFolder: return "Pull Requests Folder"
         case .closeOthers: return "Close Other Tabs"
-        case .closeBefore: return Shortcut.titles[.closeBefore]!
-        case .closeAfter: return Shortcut.titles[.closeAfter]!
+        case .closeBefore: return Shortcut.title(.closeBefore)!
+        case .closeAfter: return Shortcut.title(.closeAfter)!
         case .hidden: return "Hidden Here"
         case .inspector: return "Developer Tools"
         case .console: return "JavaScript Console"
@@ -1027,20 +1027,49 @@ enum Command: String, CaseIterable {
     }
 
     func matchesExactly(_ text: String) -> Bool {
-        let typed = Self.normalizedName(text)
+        let typed = Self.typedName(text)
         return !typed.isEmpty && Self.exactNames[self]?.contains(typed) == true
     }
 
     @MainActor func matchesExactly(_ text: String, in browser: Browser) -> Bool {
-        guard expanded(in: browser) || [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords,
-                                        .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows].contains(self) else { return false }
+        guard expanded(in: browser) || Self.alwaysExact.contains(self) else { return false }
         if matchesExactly(text) { return true }
         switch self {
         case .sleepTabs, .keepTab, .releaseTab, .muteTab, .unmuteTab, .moveToFolder, .moveToSpace,
              .resetPinnedTab, .replacePinnedURL, .editPinnedURL, .folderWithTabs, .newTabInFolder, .mail,
              .closeBefore, .closeAfter:
-            return Self.normalizedName(title(in: browser)) == Self.normalizedName(text)
+            return Self.normalizedName(title(in: browser)) == Self.typedName(text)
         default: return false
+        }
+    }
+
+    /// Matched by their exact names with the fuller wording off too.
+    private static let alwaysExact: Set<Command> = [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords,
+                                                    .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows]
+
+    /// The text typed, normalized once for every command it is held up to:
+    /// the field asks each of two hundred commands two or three times a key.
+    static func typedName(_ text: String) -> String {
+        typedMemo.name(text)
+    }
+
+    private static let typedMemo = TypedMemo()
+
+    private final class TypedMemo: @unchecked Sendable {
+        private let lock = NSLock()
+        private var text: String?
+        private var made = ""
+
+        func name(_ typed: String) -> String {
+            lock.lock()
+            if text == typed { defer { lock.unlock() }; return made }
+            lock.unlock()
+            let name = Command.normalizedName(typed)
+            lock.lock()
+            text = typed
+            made = name
+            lock.unlock()
+            return name
         }
     }
 

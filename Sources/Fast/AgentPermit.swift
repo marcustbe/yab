@@ -1057,6 +1057,13 @@ extension AgentPage {
         let checked: @MainActor (Result<Any?, Error>) -> Void = { result in
             Task { @MainActor in
                 guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
+                // The engine places a syntax error in the script Yab wrapped
+                // around the agent's (column 2862 of line 1): said against
+                // the agent's own lines instead.
+                if case .failure(let error) = result, Said(error).localizedDescription.contains("SyntaxError"), let spot = syntaxSpot(js) {
+                    done(.failure(Spot(said: spot)))
+                    return
+                }
                 done(result)
             }
         }
@@ -1105,6 +1112,50 @@ extension AgentPage {
     }
 
     private static let grammar = JSGlobalContextCreate(nil)
+
+    struct Spot: LocalizedError {
+        let said: String
+        var errorDescription: String? { said }
+    }
+
+    /// Where a script that won't compile goes wrong, in its own lines and
+    /// columns, with that line under it; nil when it compiles. Read as an
+    /// async function's body, the widest way eval runs a script.
+    /// JavaScriptCore names no column, so the spot is the shortest start
+    /// of the script that is already wrong, not merely unfinished.
+    static func syntaxSpot(_ js: String) -> String? {
+        func problem(_ source: String) -> String? {
+            let script = JSStringCreateWithUTF8CString("(async () => {\n" + source)
+            defer { JSStringRelease(script) }
+            var exception: JSValueRef?
+            guard !JSCheckScriptSyntax(grammar, script, nil, 1, &exception), let exception,
+                  let context = JSContext(jsGlobalContextRef: grammar) else { return nil }
+            return JSValue(jsValueRef: exception, in: context)?.toString() ?? "SyntaxError"
+        }
+        func unfinished(_ message: String) -> Bool {
+            ["end of script", "Unexpected EOF", "Unterminated", "not closed properly"].contains { message.contains($0) }
+        }
+        guard let whole = problem(js + "\n})") else { return nil }
+        let characters = Array(js)
+        var message = problem(js) ?? whole
+        var low = 1, high = characters.count, end = characters.count
+        while low <= high {
+            let mid = (low + high) / 2
+            if let said = problem(String(characters[..<mid])), !unfinished(said) { end = mid; message = said; high = mid - 1 }
+            else { low = mid + 1 }
+        }
+        while message.hasSuffix(".") { message.removeLast() }
+        let before = characters[..<max(0, end - 1)]
+        let number = before.filter { $0 == "\n" }.count + 1
+        let column = before.count - (before.lastIndex(of: "\n").map { $0 + 1 } ?? 0) + 1
+        let text = js.components(separatedBy: "\n")[min(number - 1, max(0, js.components(separatedBy: "\n").count - 1))]
+        // A long line shows the 80 characters around the spot.
+        let start = max(0, min(column - 1, text.count) - 40)
+        let shown = String(text.dropFirst(start).prefix(80))
+        let gutter = "\(number) | "
+        return "\(message) at line \(number), column \(column) of your script:\n" + gutter + (start > 0 ? "…" : "") + shown
+            + "\n" + String(repeating: " ", count: gutter.count + (start > 0 ? 1 : 0) + max(0, column - 1 - start)) + "^"
+    }
 
     /// Whether a script would compile, without running it.
     static func parses(_ source: String) -> Bool {

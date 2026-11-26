@@ -325,8 +325,12 @@ extension Browser {
 
     /// Every page process an agent works in, weighed (`lighten`).
     func lookAtAgentPages() {
+        // No agent at work in any tab: nothing to weigh, and no page's
+        // process asked for.
+        let all = everyTab
+        guard all.contains(where: { $0.worker != nil }) else { return }
         var pages: [Int32: [Tab]] = [:]
-        for tab in everyTab {
+        for tab in all {
             guard let web = tab.builtPage, let pid = web.contentProcess else { continue }
             pages[pid, default: []].append(tab)
         }

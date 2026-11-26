@@ -492,7 +492,13 @@ enum Chromium {
     }
 
     static func placeRows(in file: URL, limit: Int? = nil) throws -> [Place] {
-        let temp = try copyWithLog(file)
+        // A running Chromium (Aside) holds History in exclusive locking mode,
+        // so SQLite's backup can't read it and the import came back empty.
+        // Then the file is copied as it is, with its journal, and SQLite
+        // rolls the copy back to its last whole state on opening it.
+        let temp: URL
+        do { temp = try copyWithLog(file) }
+        catch { temp = try rawCopy(file) }
         defer { removeWithLog(temp) }
 
         var db: OpaquePointer?
@@ -661,6 +667,20 @@ enum Chromium {
         guard status == SQLITE_DONE, finished == SQLITE_OK else {
             throw NSError(domain: "YabImport.SQLite", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Snapshot failed: step \(status), finish \(finished)"])
         }
+    }
+
+    /// The database file and its journal copied byte for byte, for one
+    /// another process keeps locked.
+    static func rawCopy(_ file: URL) throws -> URL {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("yab-import-\(UUID().uuidString).db")
+        try FileManager.default.copyItem(at: file, to: temp)
+        for suffix in ["-journal", "-wal"] {
+            let side = URL(fileURLWithPath: file.path + suffix)
+            if FileManager.default.fileExists(atPath: side.path) {
+                try? FileManager.default.copyItem(at: side, to: URL(fileURLWithPath: temp.path + suffix))
+            }
+        }
+        return temp
     }
 
     static func removeWithLog(_ temp: URL) {

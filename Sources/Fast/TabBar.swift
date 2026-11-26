@@ -3668,6 +3668,9 @@ struct TabEnd: View {
     @State private var crossPressed = false
     /// The pointer on the cross's reach.
     @State private var onCross = false
+    /// A test run's pointer on this tab's cross (bench `point-row`), which
+    /// a test window behind the desktop can't be given.
+    static var benchCross: UUID?
     /// The pointer on the face itself.
     @State private var onFace = false
     /// The pointer on the speaker beside the cross.
@@ -3876,13 +3879,16 @@ struct TabEnd: View {
             // darkens, as they do.
             // Under the pointer a shade short of the title's ink, as Arc's
             // cross is (0.7 white beside a 0.9 title, measured 2026-10-12).
-            .foregroundStyle(onCross ? Palette.ink.opacity(0.75) : Palette.muted(on: tone))
+            // Yap: the same ink under the pointer; only the square comes. A
+            // shade of the title's ink read grayer than the cross at rest on
+            // dark glass.
+            .foregroundStyle(Palette.muted(on: tone))
             .frame(width: slotSide, height: slotSide)
             // Under the pointer, a square, concentric with the tab around it
             // (RowPlate). Drawn past the slot, so the title doesn't
             // move for it.
             .background {
-                if onCross { plate.square() }
+                if onCross || (Store.testing && Self.benchCross == tab.id && hovering) { plate.square() }
             }
             // The pointer's comings and goings flip it at once, whatever the
             // tab around it eases.

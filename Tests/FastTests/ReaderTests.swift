@@ -21,9 +21,18 @@ struct ReaderTests {
 
     @Test func enterParses() { #expect(Self.parses(Reader.enter) == nil) }
     @Test func asyncArticleScriptsParse() {
-        for script in [Reader.readableWhenReady, Reader.enterWhenReady] {
+        for script in [Reader.readableWhenReady, Reader.readableIfLoaded, Reader.enterWhenReady] {
             #expect(Self.parses("(async function () {" + script + "})") == nil)
         }
+    }
+    /// The short question answers "missing" without the library, so the
+    /// 31 KB goes over once a document, not at every check.
+    @Test func readableIfLoadedAsksForTheLibraryOnce() {
+        #expect(!Reader.readableIfLoaded.contains("SETTLE"))
+        #expect(Reader.readableWhenReady.contains("SETTLE"))
+        let context = JSContext()!
+        context.evaluateScript("var window = {}; var answer; (async function () {" + Reader.readableIfLoaded + "})().then(function (v) { answer = v; });")
+        #expect(context.objectForKeyedSubscript("answer").toString() == "missing")
     }
     @Test func leaveParses() { #expect(Self.parses(Reader.leave) == nil) }
     @Test func showingParses() { #expect(Self.parses(Reader.showing) == nil) }

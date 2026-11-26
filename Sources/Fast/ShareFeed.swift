@@ -31,6 +31,17 @@ final class ShareFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
         let key: Bool
         /// Microseconds from the first frame.
         let time: Int64
+        /// `data` as the page takes it, made where the chunk is, on the
+        /// feed's queue: a JPEG a frame is hundreds of kilobytes, too much
+        /// to encode on the main thread thirty times a second.
+        let base64: String
+
+        init(data: Data, key: Bool, time: Int64) {
+            self.data = data
+            self.key = key
+            self.time = time
+            base64 = data.base64EncodedString()
+        }
     }
 
     /// On the main thread: a new format comes before the first frame of it.

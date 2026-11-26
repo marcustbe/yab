@@ -77,6 +77,8 @@ default:
     LaunchJournal.record("browser.entry")
     LaunchWarm.start()
     OneYab.take()
+    // History read off the main thread while the app comes up (History.warm).
+    History.warm()
     MainActor.assumeIsolated {
         OneYab.listen()
         CrashSessions.start()

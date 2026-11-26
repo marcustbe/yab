@@ -515,15 +515,19 @@ struct Omnibox: View {
             // Its middle on the pill's (FieldFoot), the pill left to itself.
             .padding(.trailing, query.answering ? query.footPill + 16 : 0)
             .offset(y: query.answering ? room + fieldTall - FieldFoot.room : 0)
-            .background {
-                // What scrolls under the field, blurred as it passes, the
-                // blur gone by the field's foot where the rows stand clear.
+            // A line under the field, as Spotlight draws one, between it
+            // and its rows (Yap).
+            .overlay(alignment: .bottom) {
                 if hasContent, !query.answering {
-                    FieldBand()
-                        .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                    Rectangle()
+                        .fill(dim ? Color.white.opacity(0.12) : Color.black.opacity(0.1)) // design: the columns' hairline
+                        .frame(height: hairline)
                         .allowsHitTesting(false)
                 }
             }
+            // No band of blur under the field (Yap): a row scrolling up is
+            // cut clean at the field's hairline (EdgeScroll), "there doesn't
+            // even need to be a blur".
             // Under ⌘K's list when it is the follow-up at the foot: the list rises there.
             .zIndex(query.answering && query.acting != nil ? 0 : 1)
             // No line between the field and its rows: the field's shade

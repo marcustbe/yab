@@ -77,13 +77,29 @@ struct ChromiumCookieScope: Equatable {
     let host: String
     let paths: [String]
 
-    init(host: String, paths: Set<String>) {
+    /// `known`: the paths cookies in the ledger live on, kept first so that a
+    /// long list never drops a cookie already being synced.
+    init(host: String, paths: Set<String>, known: Set<String> = []) {
         self.host = host
-        // Sorted so that a long list keeps "/" and the shortest ones.
-        self.paths = Array(paths.union(["/"]).sorted().prefix(32))
+        // "/", the known paths, then the shortest seen ones. Sorted by text
+        // alone, a long list kept the alphabetically first 32.
+        let shortest: (String, String) -> Bool = { $0.count != $1.count ? $0.count < $1.count : $0 < $1 }
+        let first = known.subtracting(["/"]).sorted(by: shortest)
+        let rest = paths.subtracting(known).subtracting(["/"]).sorted(by: shortest)
+        self.paths = Array((["/"] + first + rest).prefix(32))
     }
 
-    var urls: [URL] {
+    var urls: [URL] { Self.urls(host: host, paths: paths) }
+
+    /// Enough addresses to read WebKit's jar by: one deeper path's read holds
+    /// every cookie a path above it would (e.g. "/a/b" holds "/" and "/a").
+    var readURLs: [URL] {
+        Self.urls(host: host, paths: paths.filter { path in
+            !paths.contains { other in other != path && Self.pathMatches(other, path) }
+        })
+    }
+
+    private static func urls(host: String, paths: [String]) -> [URL] {
         // https sees secure cookies and the rest; nothing is requested.
         paths.compactMap { path in
             var parts = URLComponents()
@@ -153,7 +169,7 @@ struct ChromiumCookieBook {
             let parts = key.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
             return parts.count == 3 ? String(parts[1]) : nil
         }
-        return ChromiumCookieScope(host: host, paths: seen.union(known))
+        return ChromiumCookieScope(host: host, paths: seen, known: Set(known))
     }
 
     func slice(_ scope: ChromiumCookieScope) -> ChromiumSwitchCookieLedger {

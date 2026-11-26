@@ -4,12 +4,17 @@ import SwiftUI
 /// Transparency leaves a little of the selected color on the glass.
 /// It never changes the stored color or the strength of the native blur.
 enum BackdropTransparency {
+    /// Past 1 the window goes on toward clear (Yap): 1 is where the scale
+    /// stopped before, 84% of the way, and values saved on it, synced to
+    /// another Mac, still mean what they did.
+    static let most: Double = 1 / 0.84
+
     static func clamp(_ value: Double) -> Double {
-        value.isFinite ? min(1, max(0, value)) : 0
+        value.isFinite ? min(most, max(0, value)) : 0
     }
 
     static func opacity(_ value: Double, reduced: Bool = false) -> Double {
-        reduced ? 1 : 1 - 0.84 * clamp(value)
+        reduced ? 1 : max(0, 1 - 0.84 * clamp(value))
     }
 }
 
@@ -26,6 +31,9 @@ struct WindowBackdrop: NSViewRepresentable {
     var drawingsStrength: Double = 0
     /// How many steps the colors have turned (Shift with tabs, LookCard).
     var step: Int = 0
+    /// The desktop's blur in points (Preferences.backdropBlur); below 0
+    /// the system's material.
+    var blur: Double = -1
 
     func makeNSView(context: Context) -> WindowBackdropView {
         WindowBackdropView(frame: .zero)
@@ -37,6 +45,7 @@ struct WindowBackdrop: NSViewRepresentable {
                                  colors: colors.map { NSColor($0) }, transparency: transparency, glass: glass,
                                  drawings: drawings, drawingsStrength: drawingsStrength))
         view.coating.turn(to: step)
+        view.blurRadius = blur
     }
 
     static func dismantleNSView(_ view: WindowBackdropView, coordinator: ()) {
@@ -55,6 +64,15 @@ final class WindowBackdropView: NSView {
     }
 
     let glass = NSVisualEffectView()
+    /// Ghost's blur (Yap): a backdrop layer sampling what the window server
+    /// draws behind the window, blurred as far as asked, where the
+    /// system's material stops at its own fixed amount.
+    let blurred = NSView(frame: .zero)
+    private var blurLayer: CALayer?
+    /// Points, 0 to 200; below 0 the system's material.
+    var blurRadius: Double = -1 {
+        didSet { if blurRadius != oldValue { frost() } }
+    }
     /// Holds the frost on its color's side (BackdropVeil).
     let veiled = NSView(frame: .zero)
     let coating = BackdropCoatingView(frame: .zero)
@@ -103,8 +121,11 @@ final class WindowBackdropView: NSView {
         veiled.autoresizingMask = [.width, .height]
         drawings.frame = bounds
         drawings.autoresizingMask = [.width, .height]
+        blurred.frame = bounds
+        blurred.autoresizingMask = [.width, .height]
         // Real sibling views keep the coating above AppKit's material.
         addSubview(glass)
+        addSubview(blurred)
         addSubview(veiled)
         addSubview(coating)
         addSubview(drawings)
@@ -134,6 +155,8 @@ final class WindowBackdropView: NSView {
     override func layout() {
         super.layout()
         glass.frame = bounds
+        blurred.frame = bounds
+        blurLayer?.frame = blurred.bounds
         veiled.frame = bounds
         coating.frame = bounds
         drawings.frame = bounds
@@ -176,6 +199,8 @@ final class WindowBackdropView: NSView {
             "liquidVisible": liquid.map { !$0.isHiddenOrHasHiddenAncestor } ?? false,
             "coatingVisible": !coating.isHiddenOrHasHiddenAncestor,
             "hudVisible": !glass.isHiddenOrHasHiddenAncestor,
+            "blurVisible": !blurred.isHiddenOrHasHiddenAncestor,
+            "blurRadius": Double(((blurLayer?.filters?.first as? NSObject)?.value(forKey: "inputRadius") as? NSNumber)?.doubleValue ?? 0),
             "veilOpacity": veil?.isHidden == false ? Double(veil?.layer?.backgroundColor?.alpha ?? 0) : 0,
             "liquidFrame": liquid.map(frame) ?? [],
             "coatingFrame": frame(coating),
@@ -199,7 +224,8 @@ final class WindowBackdropView: NSView {
                 material = NSGlassEffectView(frame: bounds)
                 material.autoresizingMask = [.width, .height]
                 material.setAccessibilityElement(false)
-                addSubview(material, positioned: .above, relativeTo: glass)
+                // Over the blur, which it then sees blurred (Yap).
+                addSubview(material, positioned: .above, relativeTo: blurred)
                 liquid = material
             }
             material.style = style == .clear ? .clear : .regular
@@ -224,7 +250,7 @@ final class WindowBackdropView: NSView {
         glassDark = dark
         if style.active {
             rim.borderWidth = 1
-            rim.cornerCurve = .continuous
+            rim.cornerCurve = .circular
             rim.borderColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.12)).cgColor
             if rim.superlayer == nil { layer?.addSublayer(rim) }
         } else {
@@ -259,11 +285,54 @@ final class WindowBackdropView: NSView {
         return overOpacity < 1 && (cover > 0 || coating.layer?.animation(forKey: "space-cover") != nil)
     }
 
+    /// The blur under Liquid Glass when none is set (Yap): the glass on
+    /// its own hardly blurs what is behind the window.
+    static let glassBlur: Double = 40
+
+    /// The blur under Liquid Glass, in points; 0 where there is none: no
+    /// transparency, or the Mac asking for less.
+    private var glassBlurPoints: Double {
+        guard glassStyle.usesLiquid, let paint = effectivePaint, paint.transparency > 0,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else { return 0 }
+        return blurRadius >= 0 ? blurRadius : Self.glassBlur
+    }
+
     /// The frost shown or hidden as `frosted` says.
     private func frost() {
         let hidden = !frosted
-        if glass.isHidden != hidden { glass.isHidden = hidden }
+        let own = blurRadius >= 0
+        let underGlass = glassBlurPoints
+        if glass.isHidden != (hidden || own) { glass.isHidden = hidden || own }
         if veiled.isHidden != hidden { veiled.isHidden = hidden }
+        let showBlur = underGlass > 0 || (own && !hidden)
+        if blurred.isHidden != !showBlur { blurred.isHidden = !showBlur }
+        if underGlass > 0 { blur(underGlass) } else if own, !hidden { blur(blurRadius) }
+    }
+
+    /// The backdrop layer at `points` of blur. Its radius runs on another
+    /// scale than the window server's: Ghost measured 0.32 a point.
+    private func blur(_ points: Double) {
+        if blurLayer == nil {
+            guard let made = (NSClassFromString("CABackdropLayer") as? CALayer.Type)?.init() else { return }
+            made.setValue(true, forKey: "windowServerAware")
+            blurred.wantsLayer = true
+            blurred.layer?.addSublayer(made)
+            blurLayer = made
+        }
+        guard let layer = blurLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = blurred.bounds
+        let radius = max(0, min(200, points)) * 0.32
+        if radius > 0, let type = NSClassFromString("CAFilter") as? NSObject.Type,
+           let filter = type.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?.takeUnretainedValue() as? NSObject {
+            filter.setValue(radius, forKey: "inputRadius")
+            filter.setValue(true, forKey: "inputNormalizeEdges")
+            layer.filters = [filter]
+        } else {
+            layer.filters = nil
+        }
+        CATransaction.commit()
     }
 
     private func refreshPaint() {
@@ -282,7 +351,7 @@ final class WindowBackdropView: NSView {
             plain.drawings = nil
             coating.wear(plain)
             drawings.wear(paint)
-            if !glass.isHidden {
+            if !veiled.isHidden {
                 let side = BackdropVeil.appearance(for: paint.color)
                 if glass.appearance?.name != side?.name { glass.appearance = side }
                 CATransaction.begin()
@@ -294,8 +363,29 @@ final class WindowBackdropView: NSView {
         setCover(cover)
     }
 
-    private static let glassMask: NSImage = {
-        let corner = Radius.window
+    /// The window's own corner, as AppKit draws its outline (16 on macOS
+    /// 26, measured), so the glass, its veil and its rim follow the window's
+    /// edge exactly. At Radius.window (18) a bright sliver of the window
+    /// stood outside the glass at each corner (Yap pad: "issues with the
+    /// corners"). The design's 18 where AppKit doesn't say.
+    static func outline(of window: NSWindow?) -> CGFloat {
+        let selector = NSSelectorFromString("_cornerRadius")
+        guard let window, window.responds(to: selector),
+              let value = window.value(forKey: "_cornerRadius") as? NSNumber,
+              value.doubleValue > 0, value.doubleValue < 40 else { return Radius.window }
+        return CGFloat(value.doubleValue)
+    }
+
+    private static var glassMasks: [CGFloat: NSImage] = [:]
+
+    private static func glassMask(_ corner: CGFloat) -> NSImage {
+        if let made = glassMasks[corner] { return made }
+        let made = drawMask(corner)
+        glassMasks[corner] = made
+        return made
+    }
+
+    private static func drawMask(_ corner: CGFloat) -> NSImage {
         let side = corner * 2 + 1
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
@@ -305,26 +395,35 @@ final class WindowBackdropView: NSView {
         image.capInsets = NSEdgeInsets(top: corner, left: corner, bottom: corner, right: corner)
         image.resizingMode = .stretch
         return image
-    }()
+    }
 
     /// Mask the native material itself: clipping a parent can flatten
     /// a behind-window effect. Fullscreen uses the window's square contour.
     private func shapeGlass() {
         let fullscreen = window?.styleMask.contains(.fullScreen) == true
-        let corner: CGFloat = glassStyle.active && !fullscreen ? Radius.window : 0
+        let corner: CGFloat = glassStyle.active && !fullscreen ? Self.outline(of: window) : 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glass.maskImage = glassStyle.active && corner > 0 ? Self.glassMask : nil
+        glass.maskImage = glassStyle.active && corner > 0 ? Self.glassMask(corner) : nil
+        // AppKit's window outline is a plain circle at its corners, so are these.
         veil?.layer?.cornerRadius = corner
-        veil?.layer?.cornerCurve = .continuous
+        veil?.layer?.cornerCurve = .circular
         // The color lies on the glass in the glass's own outline.
         for layer in [coating.layer, drawings.layer] {
             layer?.cornerRadius = glassStyle.active ? corner : 0
-            layer?.cornerCurve = .continuous
+            layer?.cornerCurve = .circular
             layer?.masksToBounds = glassStyle.active && corner > 0
         }
+        // The blur under the glass in the same outline: square, its corners
+        // showed the desktop blurred past the window's own edge.
+        let edge = fullscreen ? 0 : Self.outline(of: window)
+        blurred.wantsLayer = true
+        blurred.layer?.cornerRadius = edge
+        blurred.layer?.cornerCurve = .circular
+        blurred.layer?.masksToBounds = edge > 0
         rim.frame = bounds
         rim.cornerRadius = corner
+        rim.cornerCurve = .circular
         rim.isHidden = !glassStyle.active || fullscreen
         if #available(macOS 26.0, *), let material = liquid as? NSGlassEffectView {
             material.cornerRadius = corner

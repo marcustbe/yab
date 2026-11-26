@@ -78,6 +78,7 @@ extension Bench {
         let ref = request["ref"] as? String
         guard allowed() else { answer(["error": "This task's permission expired."]); return }
         AgentPage.read(tab, interactive: request["interactive"] as? Bool ?? true, ref: ref, since: request["since"] as? Bool ?? false,
+                       within: request["within"] as? String, inspect: request["inspect"] as? String, limit: request["limit"] as? Int,
                        takeMemoryNotice: {
                            guard self.find(["id": tab.id.uuidString], in: browser) === tab else { return nil }
                            return StuckWatch.notices.removeValue(forKey: tab.id)

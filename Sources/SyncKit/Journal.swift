@@ -52,6 +52,13 @@ public final class Journal: @unchecked Sendable {
         ] {
             try Journal.exec(db, sql)
         }
+        // Whether each record is there, as last saved, so counting and
+        // `living` skip removed ones without decoding them. Rows from before
+        // it have none and are decoded. Two journals opening at once may
+        // both try: the second's failure is that it is there already.
+        if !Journal.hasColumn(db, "records", "alive") {
+            try? Journal.exec(db, "ALTER TABLE records ADD COLUMN alive INTEGER")
+        }
         var last: Stamp?
         if let text = Journal.meta(db, "clock"), let data = text.data(using: .utf8) {
             last = try? JSONDecoder().decode(Stamp.self, from: data)
@@ -59,7 +66,10 @@ public final class Journal: @unchecked Sendable {
         clock = Clock(device: device, last: last)
     }
 
-    deinit { sqlite3_close(db) }
+    deinit {
+        for statement in kept.values { sqlite3_finalize(statement) }
+        sqlite3_close(db)
+    }
 
     // MARK: Reading
 
@@ -74,10 +84,24 @@ public final class Journal: @unchecked Sendable {
         }
     }
 
-    /// The records of a collection that are there.
+    /// The records of a collection that are there. Those saved as removed
+    /// aren't read.
     public func living(_ collection: String) -> [Record] {
         let kind = Kind.of(collection)
-        return all(collection).filter { $0.alive(kind) }
+        return queue.sync {
+            rows("SELECT body FROM records WHERE collection = ? AND (alive IS NULL OR alive != 0) ORDER BY id", [collection]).compactMap { decode($0[0]) }
+        }.filter { $0.alive(kind) }
+    }
+
+    /// How many records of a collection are there, counted: only rows from
+    /// before the `alive` column are read.
+    public func livingCount(_ collection: String) -> Int {
+        let kind = Kind.of(collection)
+        return queue.sync {
+            let marked = (rows("SELECT COUNT(*) FROM records WHERE collection = ? AND alive = 1", [collection]).first?.first as? Int64) ?? 0
+            let unmarked = rows("SELECT body FROM records WHERE collection = ? AND alive IS NULL", [collection]).compactMap { decode($0[0]) }
+            return Int(marked) + unmarked.filter { $0.alive(kind) }.count
+        }
     }
 
     /// Changes made here that the server hasn't taken, with the version of
@@ -135,7 +159,8 @@ public final class Journal: @unchecked Sendable {
     /// can't win by a stamp of now (register 2589). Until a collection was
     /// once reconciled this way, the journal stands in for what was shown.
     /// `orphaned`: records missing from `now` removed though the files never
-    /// held them.
+    /// held them. `orphanedShown` is the same, also given what the files
+    /// last showed, so a caller needn't read `shown` a second time.
     /// `revive`: with `shown`, a record removed elsewhere that the files
     /// still hold unchanged comes back when this says so (given the record
     /// and what the files say); otherwise it stays removed.
@@ -143,6 +168,7 @@ public final class Journal: @unchecked Sendable {
     public func reconcile(_ collection: String, _ now: [String: [String: Value]], within: ((Record) -> Bool)? = nil,
                           under: Set<String>? = nil, blank: Bool = false, shown: Bool = false,
                           orphaned: ((Record) -> Bool)? = nil,
+                          orphanedShown: ((Record, [String: [String: Value]]) -> Bool)? = nil,
                           revive: ((Record, [String: Value]) -> Bool)? = nil) throws -> [Record.Key] {
         try queue.sync {
             let kind = Kind.of(collection)
@@ -152,23 +178,26 @@ public final class Journal: @unchecked Sendable {
             let base = started ? loadShown(collection) : [:]
             try transaction {
                 var have: [String: (Record, Int64)] = [:]
+                var sent = Set<String>()
                 func read(_ sql: String, _ values: [Any]) {
                     for row in rows(sql, values) {
-                        if let record = decode(row[0]) { have[record.id] = (record, (row[1] as? Int64) ?? 0) }
+                        guard let record = decode(row[0]) else { continue }
+                        have[record.id] = (record, (row[1] as? Int64) ?? 0)
+                        if (row[2] as? Int64) == 0 { sent.insert(record.id) }
                     }
                 }
                 if let under {
                     // Every id that begins with the prefix sorts between it
                     // and it followed by the last character there is.
                     for prefix in under.sorted() {
-                        read("SELECT body, version FROM records WHERE collection = ? AND id >= ? AND id < ?",
+                        read("SELECT body, version, dirty FROM records WHERE collection = ? AND id >= ? AND id < ?",
                              [collection, prefix, prefix + "\u{10FFFF}"])
                     }
                     for id in now.keys where have[id] == nil && !under.contains(where: { id.hasPrefix($0) }) {
-                        read("SELECT body, version FROM records WHERE collection = ? AND id = ?", [collection, id])
+                        read("SELECT body, version, dirty FROM records WHERE collection = ? AND id = ?", [collection, id])
                     }
                 } else {
-                    read("SELECT body, version FROM records WHERE collection = ?", [collection])
+                    read("SELECT body, version, dirty FROM records WHERE collection = ?", [collection])
                 }
                 for (id, fields) in now {
                     var record = have[id]?.0 ?? Record(collection: collection, id: id)
@@ -194,7 +223,7 @@ public final class Journal: @unchecked Sendable {
                     // Never in these files: nothing here took it out.
                     // Unless what it was in is gone (`orphaned`: its space
                     // removed), which takes it whoever held it.
-                    if started && base[id] == nil && !(orphaned?(record) ?? false) { continue }
+                    if started && base[id] == nil && !(orphaned?(record) ?? orphanedShown?(record, base) ?? false) { continue }
                     var gone = record
                     let stamp = clock.tick()
                     if blank {
@@ -203,6 +232,15 @@ public final class Journal: @unchecked Sendable {
                     gone.remove(at: stamp)
                     try save(gone, dirty: true, version: version)
                     changed.append(gone.key)
+                }
+                // A removal the server took long ago, of a record these
+                // files don't hold and never showed, is let go here: the
+                // server keeps it for every device, and each reconcile read
+                // and decoded it again for good.
+                let cutoff = Clock.wallNow() - Journal.keepRemoved
+                for (id, (record, _)) in have where sent.contains(id) && now[id] == nil && base[id] == nil
+                    && Journal.forgettable(record, kind: kind, before: cutoff) && (within?(record) ?? true) {
+                    try run("DELETE FROM records WHERE collection = ? AND id = ?", [collection, id])
                 }
                 if shown {
                     // What the files say now is the next base. One they no
@@ -223,6 +261,17 @@ public final class Journal: @unchecked Sendable {
             }
             return changed.sorted()
         }
+    }
+
+    /// How long a removal the server took stays in this journal: well past
+    /// any sync's cadence, so every device has long had it.
+    public static let keepRemoved: Int64 = 30 * 24 * 60 * 60 * 1000
+
+    /// Removed, and nothing done to it since `before` (wall milliseconds).
+    static func forgettable(_ record: Record, kind: Kind, before: Int64) -> Bool {
+        guard let deleted = record.deleted, !record.alive(kind) else { return false }
+        let newest = record.stamps.values.reduce(deleted) { max($0, $1) }
+        return newest.wall < before
     }
 
     /// The fields the files changed since they said `was`: a new value, or
@@ -852,10 +901,11 @@ public final class Journal: @unchecked Sendable {
 
     private func save(_ record: Record, dirty: Bool, version: Int64?) throws {
         let body = try JSONEncoder().encode(record)
+        let alive: Int64 = record.alive(Kind.of(record.collection)) ? 1 : 0
         try run("""
-            INSERT INTO records (collection, id, body, dirty, version) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (collection, id) DO UPDATE SET body = excluded.body, dirty = excluded.dirty, version = excluded.version
-            """, [record.collection, record.id, body, Int64(dirty ? 1 : 0), version ?? 0])
+            INSERT INTO records (collection, id, body, dirty, version, alive) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (collection, id) DO UPDATE SET body = excluded.body, dirty = excluded.dirty, version = excluded.version, alive = excluded.alive
+            """, [record.collection, record.id, body, Int64(dirty ? 1 : 0), version ?? 0, alive])
     }
 
     private func decode(_ value: Any?) -> Record? {
@@ -908,6 +958,45 @@ public final class Journal: @unchecked Sendable {
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    private static func hasColumn(_ db: OpaquePointer?, _ table: String, _ column: String) -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &statement, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = sqlite3_column_text(statement, 1), String(cString: name) == column { return true }
+        }
+        return false
+    }
+
+    /// Statements compiled once and kept, by SQL, as YabStore's
+    /// `SQLiteConnection` keeps them: a reconcile ran one per record.
+    /// Only touched on `queue`.
+    private var kept: [String: OpaquePointer] = [:]
+    private static let keptMost = 48
+
+    private func statement(_ sql: String) -> OpaquePointer? {
+        if let statement = kept[sql] { return statement }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            sqlite3_finalize(statement)
+            return nil
+        }
+        // The SQL with a list of excluded collections varies: past the
+        // limit, start again rather than keep every shape.
+        if kept.count >= Journal.keptMost {
+            for old in kept.values { sqlite3_finalize(old) }
+            kept = [:]
+        }
+        kept[sql] = statement
+        return statement
+    }
+
+    /// A kept statement back for its next use, with nothing bound held.
+    private func done(_ statement: OpaquePointer) {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+    }
+
     private func bind(_ statement: OpaquePointer?, _ values: [Any]) {
         for (i, value) in values.enumerated() {
             let at = Int32(i + 1)
@@ -921,11 +1010,10 @@ public final class Journal: @unchecked Sendable {
     }
 
     private func run(_ sql: String, _ values: [Any]) throws {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+        guard let statement = statement(sql) else {
             throw Failure.sql(String(cString: sqlite3_errmsg(db)))
         }
-        defer { sqlite3_finalize(statement) }
+        defer { done(statement) }
         bind(statement, values)
         guard sqlite3_step(statement) == SQLITE_DONE else {
             throw Failure.sql(String(cString: sqlite3_errmsg(db)))
@@ -933,9 +1021,8 @@ public final class Journal: @unchecked Sendable {
     }
 
     private func rows(_ sql: String, _ values: [Any]) -> [[Any?]] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
-        defer { sqlite3_finalize(statement) }
+        guard let statement = statement(sql) else { return [] }
+        defer { done(statement) }
         bind(statement, values)
         var out: [[Any?]] = []
         while sqlite3_step(statement) == SQLITE_ROW {

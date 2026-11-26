@@ -5,11 +5,13 @@ import WebKit
 /// Ordinary navigation, scripts, geometry and pictures use PageHandle instead.
 @MainActor
 enum WebKitOnly {
-    private static var reported = Set<String>()
+    /// By feature: asked on every scroll and commit of a Chromium tab, so
+    /// no key is built each time, only looked up.
+    private static var reported: [String: Set<PageEngineKind>] = [:]
 
     static func note(_ feature: String, engine: PageEngineKind) {
-        let key = engine.rawValue + ":" + feature
-        if reported.insert(key).inserted {
+        if reported[feature]?.contains(engine) == true { return }
+        if reported[feature, default: []].insert(engine).inserted {
             print("YAB_PAGE_UNAVAILABLE \(engine.rawValue) \(feature): not available on this engine yet")
         }
     }

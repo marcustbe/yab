@@ -1,5 +1,7 @@
 import AppKit
 import ScreenCaptureKit
+import CoreImage
+import CoreMedia
 
 extension Bench {
     /// Read in the app that owns the cursor. A different process's
@@ -66,5 +68,74 @@ extension Bench {
                         "content": [rect.minX, window.frame.height - rect.maxY, rect.width, rect.height]])
             } catch { answer(["error": String(describing: error)]) }
         }
+    }
+}
+
+/// The window filmed from its own pixels, page and glass included, every
+/// frame the window server composes for `seconds` (Yap's motion checks in a
+/// hidden test world: screen recording of a window behind the desktop comes
+/// out black, and a layer render leaves SwiftUI's hosted views and the
+/// page out). `rect`, window points from the top left, films only that.
+/// Isolated bench runs only.
+final class BenchWinFilm: NSObject, SCStreamOutput, @unchecked Sendable {
+    @MainActor private static var running: [BenchWinFilm] = []
+    private let folder: URL
+    private let start = CACurrentMediaTime()
+    private let lock = NSLock()
+    private var frames: [(Double, CGImage)] = []
+
+    private init(folder: URL) { self.folder = folder }
+
+    @MainActor static func film(_ window: NSWindow, seconds: Double, rect: CGRect?, path: String, answer: @escaping ([String: Any]) -> Void) {
+        let film = BenchWinFilm(folder: URL(fileURLWithPath: path))
+        running.append(film)
+        Task { @MainActor in
+            do {
+                let content = try await SCShareableContent.currentProcess
+                guard let own = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
+                    answer(["error": "Own window is not available for capture"]); return
+                }
+                let scale = window.backingScaleFactor
+                let configuration = SCStreamConfiguration()
+                let area = rect ?? CGRect(origin: .zero, size: window.frame.size)
+                if rect != nil { configuration.sourceRect = area }
+                configuration.width = Int(area.width * scale)
+                configuration.height = Int(area.height * scale)
+                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+                configuration.ignoreShadowsSingleWindow = true
+                configuration.showsCursor = false
+                configuration.queueDepth = 8
+                let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: own), configuration: configuration, delegate: nil)
+                try stream.addStreamOutput(film, type: .screen, sampleHandlerQueue: DispatchQueue(label: "bench.winfilm"))
+                try await stream.startCapture()
+                try await Task.sleep(for: .seconds(seconds))
+                try await stream.stopCapture()
+                answer(film.write())
+            } catch { answer(["error": String(describing: error)]) }
+            running.removeAll { $0 === film }
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+        if let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+           let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) != .complete { return }
+        let image = CIImage(cvPixelBuffer: pixels)
+        let at = CACurrentMediaTime()
+        guard let picture = CIContext().createCGImage(image, from: image.extent) else { return }
+        lock.lock(); frames.append((at, picture)); lock.unlock()
+    }
+
+    private func write() -> [String: Any] {
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        lock.lock(); let taken = frames; lock.unlock()
+        var written: [[String: Any]] = []
+        for (index, (at, image)) in taken.enumerated() {
+            let file = folder.appendingPathComponent(String(format: "%03d.png", index))
+            if let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) { try? png.write(to: file) }
+            written.append(["file": file.lastPathComponent, "ms": ((at - start) * 1000).rounded()])
+        }
+        return ["frames": written]
     }
 }

@@ -132,7 +132,6 @@ struct BoostSiteBlock: View {
             let mine = boosts.on(url, in: AddonProfiles.of(tab))
             // Another Mac's, on their way here (sync), in words.
             let arriving = installs.plugins(on: url.host).filter { item in !boosts.records.contains { $0.id == item.item } }
-            let popular = popular(url, mine: mine)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Boosts").sidebarFont(size: 12, weight: .semibold).foregroundStyle(Palette.ink)
@@ -150,7 +149,6 @@ struct BoostSiteBlock: View {
                         SiteControlsView.SettingRow(row: Setting(symbol: item.rung == BoostPackage.Rung.look.rawValue ? "colorpalette" : "puzzlepiece.extension",
                                                                  title: item.name, said: item.state.words))
                     }
-                    ForEach(popular) { item in SiteControlsView.SettingRow(row: offer(item)) }
                 }
             }
             .userscriptDrop { file in

@@ -23,6 +23,16 @@ struct EngineRulesTests {
                 == EngineDecision(kind: .chromium, source: .standard))
     }
 
+    /// Stock CEF has no H.264 or AAC: Twitch goes to WebKit there, and only there.
+    @Test func twitchGoesToWebKitOnlyWithoutProprietaryCodecs() {
+        let twitch = EngineBuiltInRule.withoutProprietaryCodecs.first { $0.id == "twitch" }!
+        #expect(twitch.engine == .webKit && twitch.reason == EngineBuiltInRule.liveVideo)
+        #expect(twitch.domains.contains { ChromiumDRM.matches(host: "www.twitch.tv", domain: $0) })
+        #expect(twitch.domains.contains { ChromiumDRM.matches(host: "m.twitch.tv", domain: $0) })
+        #expect(!twitch.domains.contains { ChromiumDRM.matches(host: "nottwitch.tv", domain: $0) })
+        #expect(EngineBuiltInRule.all.contains { $0.id == "twitch" } == ChromiumProcess.stockCEF)
+    }
+
     @Test func autoSparesMemoryOnlyForChromiumWithNoRule() {
         // Auto, memory tight: still Chromium. Auto sends only the built-in rules' sites to WebKit.
         #expect(EngineRules.decide(held: nil, own: .recommended, builtIn: nil, base: .chromium, auto: true, tight: true)

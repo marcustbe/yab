@@ -36,6 +36,8 @@ enum MailConsent {
 
     static func answered() {
         BackgroundConsent.mailChanged()
+        // The mail memory is built only while agents may use it.
+        MailRecall.shared.turn()
         guard !asked else { return }
         Store.settings.set(true, forKey: askedKey)
     }

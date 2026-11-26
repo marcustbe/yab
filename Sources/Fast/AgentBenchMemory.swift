@@ -21,9 +21,15 @@ extension Bench {
         let agents = c.agents
         let session = c.session
         let queries = request["queries"] as? [String] ?? [request["query"] as? String ?? ""]
-        let hits = Memory.search(queries, limit: request["max"] as? Int ?? 8, mail: agents.mailed(session))
+        let (limit, mail) = (request["max"] as? Int ?? 8, agents.mailed(session))
         agents.touch(session, "recall")
-        answer(["hits": hits.map { ["file": $0.file, "line": $0.line, "text": $0.text] }, "folder": Memory.folder.path])
+        // Read and ranked off the main thread; the folder is laid out first, here.
+        Memory.prepare()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hits = Memory.search(queries, limit: limit, mail: mail)
+            let found: [String: Any] = ["hits": hits.map { ["file": $0.file, "line": $0.line, "text": $0.text] }, "folder": Memory.folder.path]
+            DispatchQueue.main.async { answer(found) }
+        }
     }
 
     func handleAgentMemoryRead(_ c: AgentCall) {

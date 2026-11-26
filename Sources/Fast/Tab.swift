@@ -455,7 +455,26 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         }
         if let frame { made.frame = frame }
         if let mask { made.autoresizingMask = mask }
-        if let parent { parent.addSubview(made, positioned: .below, relativeTo: next) }
+        if let parent {
+            // Unseen until it has drawn: put up raw, a redirect into the
+            // other engine showed a white stage at each hop (Yap).
+            made.wantsLayer = true
+            made.layer?.opacity = 0
+            parent.addSubview(made, positioned: .below, relativeTo: next)
+            var shown = false
+            let show = { [weak made] in
+                guard !shown else { return }
+                shown = true
+                made?.layer?.opacity = 1
+            }
+            if let chromium = made as? ChromiumPage { chromium.afterFirstPaint { _ in show() } }
+            else if let web = made as? WKWebView { StageView.afterNextDrawing(web, requirePaint: true, show) }
+            else { show() }
+            // Shown regardless only when it never says it drew: after a
+            // second it came up raw, Chromium's blank before the site's
+            // first paint, on a slow site (Yap: flicker as a page opened).
+            DispatchQueue.main.asyncAfter(deadline: .now() + StageView.groundWait, execute: show)
+        }
         if focused { made.window?.makeFirstResponder(made) }
         pageRevision &+= 1
         made.navigate(to: request)
@@ -508,7 +527,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         }
         guard let web = webKitOnly("WebKit process warm-up") else { return }
         if web.responds(to: Tab.launchSelector) { web.perform(Tab.launchSelector) }
-        OpenTrace.mark("warm \(OpenTrace.process(web))")
+        if OpenTrace.on { OpenTrace.mark("warm \(OpenTrace.process(web))") }
         // Extensions' content scripts compiled there too, ahead of the page.
         if #available(macOS 15.4, *) { ContentWarm.warm(web) }
     }
@@ -853,11 +872,19 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         let work = DispatchWorkItem { [weak self] in
             guard let self, let web = self.builtPage, !self.isBlank, !self.loading else { return }
             let address = self.address
-            web.call(Reader.readableWhenReady, in: .yab, gesture: false) { [weak self, weak web] result in
-                guard let self, self.builtPage === web, self.address == address, !self.loading else { return }
-                let yes = (try? result.get()) as? Bool == true
-                if self.readable != yes { self.readable = yes }
+            func ask(_ script: String) {
+                web.call(script, in: .yab, gesture: false) { [weak self, weak web] result in
+                    guard let self, let web, self.builtPage === web, self.address == address, !self.loading else { return }
+                    let answer = try? result.get()
+                    // The library goes over only to a document without it.
+                    if answer as? String == "missing", script != Reader.readableWhenReady {
+                        return ask(Reader.readableWhenReady)
+                    }
+                    let yes = answer as? Bool == true
+                    if self.readable != yes { self.readable = yes }
+                }
             }
+            ask(Reader.readableIfLoaded)
         }
         weighing = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -1015,9 +1042,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         retoneArrival += 1
         let arrival = retoneArrival
         // Each look at a Chromium page is a whole window read back and encoded.
-        for delay in builtPage?.engine == .chromium ? [1.0, 3.5] : [0.4, 1.0, 2.0, 3.5] {
+        let delays = builtPage?.engine == .chromium ? [1.0, 3.5] : [0.4, 1.0, 2.0, 3.5]
+        for delay in delays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.retoneArrival == arrival else { return }
+                // A page loading behind, in no window, is looked at once,
+                // when it has settled: nobody sees it wear the ones between.
+                if delay != delays.last, let view = self.builtPage as? NSView, view.window == nil { return }
                 self.retone(fresh: true, color: self.tone == nil || self.lastY <= 1)
             }
         }
@@ -1064,7 +1095,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         if shade != said { shade = said }
         let below: ColorScheme = light < 0.5 ? .dark : .light
         if under != below { under = below }
-        if let said, !shy, let host = address?.host() { Tab.shades[host] = said }
+        if let said, !shy, let host = address?.host() { Tab.keepShade(said, of: host) }
     }
 
     /// The perceived brightness of a picture, on average: 0 black, 1 white.
@@ -1109,7 +1140,11 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         retainingEngineTitle = false
         title = ""
         Favicons.shared.navigationStarted(for: self)
-        icon = Tab.ownIcon(url) ?? url.flatMap(Favicons.shared.pageIcon)
+        // The destination's own icon, else its site's kept one (Chrome's
+        // fallback_to_host): a new page of a known site never shows its
+        // letter while it loads. Only the destination's, never the page
+        // being left's.
+        icon = Tab.ownIcon(url) ?? url.flatMap(Favicons.shared.cached(page:))
     }
 
     /// Both engines commit a new document, even though their history and
@@ -1216,7 +1251,17 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     }
     /// The last shade seen of each site, for the same site's next page while
     /// it is still coming in: a dark site loading is not a white one.
-    private static var shades: [String: ColorScheme] = [:]
+    /// The few hundred sites seen last, each with when (`shadeTurn`).
+    private static var shades: [String: (shade: ColorScheme, turn: Int)] = [:]
+    private static var shadeTurn = 0
+
+    private static func keepShade(_ shade: ColorScheme, of host: String) {
+        shadeTurn += 1
+        if shades[host] == nil, shades.count >= 300, let oldest = shades.min(by: { $0.value.turn < $1.value.turn })?.key {
+            shades[oldest] = nil
+        }
+        shades[host] = (shade, shadeTurn)
+    }
 
     /// A site Dark pages darkens: the shade it was last seen in is a
     /// light page's, and would light the ground under its first frame
@@ -1310,6 +1355,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// The noise started or stopped, or was silenced or let back in: for
     /// the notes a tab sings as it starts (Chorus).
     @ObservationIgnored var onSound: ((Tab) -> Void)?
+    /// Silenced because an agent opened it, not by the person.
+    @ObservationIgnored private var agentHushed = false
 
     /// Supersedes a pending saved-credential lookup on a newer submission.
     @ObservationIgnored var passwordOfferCheck = UUID()
@@ -1403,6 +1450,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// in one window pinged from the other's copy, or from the copy left
     /// in its place when its page went over).
     func mute(_ on: Bool) {
+        agentHushed = false
         muteHere(on)
         for copy in copies { copy.muteHere(on) }
     }
@@ -1689,6 +1737,15 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.agent, newValue) }
         didSet {
             guard agent != oldValue else { return }
+            // An agent's tab comes in silenced (Yap): it works out of
+            // sight, and its pages' sound isn't the person's. Kept by the
+            // person, it gets its sound back unless they muted it since.
+            if oldValue == nil, agent != nil, !muted {
+                mute(true)
+                agentHushed = true
+            } else if agent == nil, agentHushed {
+                mute(false)
+            }
             let windows = [Folders.shared.browser].compactMap { $0 } + BrowserWindows.shared.browsers
             guard let owner = (delegate as? Browser) ?? windows.first(where: { $0.everyTab.contains { $0 === self } }) else { return }
             owner.placeAssistantTab(self)
@@ -2281,14 +2338,14 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         }
         if sibling != nil || spare != nil { configuration.perform(Tab.relatedSelector, with: nil) }
         if let spare {
-            OpenTrace.mark("build.related \(OpenTrace.process(spare)) \(OpenTrace.process(web))")
+            if OpenTrace.on { OpenTrace.mark("build.related \(OpenTrace.process(spare)) \(OpenTrace.process(web))") }
         }
         if related != nil {
             // Its own page started there (or couldn't), the spare can go.
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.letRelatedGo() }
         }
         if !LinkGap.cut("bftrace") { BFTrace.attach(web) }
-        OpenTrace.mark("build.process \(OpenTrace.process(web))")
+        if OpenTrace.on { OpenTrace.mark("build.process \(OpenTrace.process(web))") }
         web.pageZoom = address?.scheme?.hasPrefix("http") == true
             ? CGFloat(PageAppearance.zoom(host: address?.host(), privatePage: shy)) : 1
         zoom = web.pageZoom
@@ -3927,17 +3984,49 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// back from last session and never opened has none.
     func glance(width: CGFloat, _ done: @escaping (NSImage?) -> Void) {
         let native = builtPage as? ChromiumPage
-        let kept = native?.lastPicture ?? cover ?? lookAtPicture()
-        guard let builtPage, builtPage.bounds.width > 0 else { return done(kept) }
+        guard let builtPage, builtPage.bounds.width > 0 else { return keptGlance(width: width, done) }
         // Chromium draws only what is on screen: a page in the back is the
         // last frame it showed, kept when it was left, or the one taken while it was in front.
         if let native, native.window == nil || native.isHiddenOrHasHiddenAncestor {
-            PageStills.shared.picture(of: id, width: width) { done($0 ?? kept) }
+            PageStills.shared.picture(of: id, width: width) { [weak self] image in
+                if let image { return done(image) }
+                if let self { self.keptGlance(width: width, done) } else { done(nil) }
+            }
             return
         }
-        builtPage.snapshot(PageShot(width: width, afterUpdates: false)) { image, _ in
-            MainActor.assumeIsolated { done(image ?? kept) }
+        builtPage.snapshot(PageShot(width: width, afterUpdates: false)) { [weak self] image, _ in
+            MainActor.assumeIsolated {
+                if let image { return done(image) }
+                if let self { self.keptGlance(width: width, done) } else { done(nil) }
+            }
         }
+    }
+
+    /// What it last looked like, for ⌃Tab. A sleeping page's picture on
+    /// disk is read and shrunk to the tile off the main thread: opening the
+    /// switcher read a full-window JPEG per sleeping tile there.
+    private func keptGlance(width: CGFloat, _ done: @escaping (NSImage?) -> Void) {
+        if let kept = (builtPage as? ChromiumPage)?.lastPicture ?? cover { return done(kept) }
+        guard picture == nil, pictured else { return done(lookAtPicture()) }
+        let file = Tab.pictureFile(id)
+        Tab.disk.async(qos: .userInitiated) {
+            let image = Tab.shrunk(file, width: width)
+            DispatchQueue.main.async { done(image) }
+        }
+    }
+
+    nonisolated private static func shrunk(_ file: URL, width: CGFloat) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        // The longer side is the one limited: a tall window's keeps its width.
+        let shape = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let across = shape?[kCGImagePropertyPixelWidth] as? CGFloat ?? 1, down = shape?[kCGImagePropertyPixelHeight] as? CGFloat ?? 1
+        let longest = width * max(1, down / max(across, 1))
+        guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(64, Int(longest.rounded(.up))),
+                kCGImageSourceShouldCacheImmediately: true,
+              ] as CFDictionary) else { return nil }
+        return NSImage(cgImage: picture, size: CGSize(width: picture.width, height: picture.height))
     }
 
     // MARK: - pictures of sleeping pages, on disk
@@ -4483,6 +4572,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         letGoDeaf()
         Boosts.shared.closed(self)
         Userscripts.shared.closed(self)
+        Unbreak.shared.closed(self)
         if !shy { FeedbackDiagnostics.shared.record(.tabClosed) }
         gone = true
         Browser.visitMoved(self)
@@ -5156,9 +5246,11 @@ extension Tab: PageStateEvents {
                 guard !LinkGap.cut("url.extra") else { return }
                 Boosts.shared.moved(self)
                 if moved {
-                    self.tone = nil
+                    // The site's color is kept until the new one is read:
+                    // cleared here, every redirect to another host flipped
+                    // the column and bar to white and back (Yap).
                     self.icon = Tab.ownIcon(fresh) ?? Favicons.shared.pageIcon(fresh)
-                    self.shade = fresh.host().flatMap { Tab.shades[$0] }
+                    self.shade = fresh.host().flatMap { Tab.shades[$0]?.shade }
                     self.under = self.shade
                 } else if Tab.ownIcon(fresh) == nil, let mine = Favicons.shared.pageIcon(fresh), mine !== self.icon {
                     // Another page of the site, which wore an icon of its

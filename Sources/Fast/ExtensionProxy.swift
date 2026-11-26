@@ -238,10 +238,25 @@ enum ExtensionProxy {
     static func consider(_ url: URL?) {
         guard let pac, let url, let host = url.host()?.lowercased(), pacHosts[host] == nil else { return }
         let said = run(pac, url: url.absoluteString, host: host) ?? pacDefault
-        pacHosts[host] = said
-        if pacHosts.count > 300 { pacHosts.removeAll() }
+        pacHosts = remembered(pacHosts, host, said, fallback: pacDefault)
         guard said != pacDefault else { return }
         apply(pacConfigurations())
+    }
+
+    /// The PAC answers by host with one more, at most `limit`. Full, the
+    /// hosts that take the default go first, they carry no route; all of
+    /// them only if that isn't enough. Room is made before the answer goes
+    /// in: cleared after, the answer just worked out and every host's own
+    /// route were lost.
+    static func remembered(_ hosts: [String: String], _ host: String, _ said: String,
+                           fallback: String, limit: Int = 300) -> [String: String] {
+        var hosts = hosts
+        if hosts.count >= limit {
+            hosts = hosts.filter { $0.value != fallback }
+            if hosts.count >= limit { hosts.removeAll() }
+        }
+        hosts[host] = said
+        return hosts
     }
 
     private static func pacConfigurations() -> [ProxyConfiguration] {

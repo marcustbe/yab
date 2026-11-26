@@ -88,11 +88,12 @@ struct WindowGlassTests {
         _ = NSApplication.shared
         let view = WindowBackdropView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         #expect(view.glassStyle == .off)
-        #expect(view.subviews.count == 4)
+        #expect(view.subviews.count == 5)
         #expect(view.subviews[0] === view.glass)
-        #expect(view.subviews[1] === view.veiled)
-        #expect(view.subviews[2] === view.coating)
-        #expect(view.subviews[3] === view.drawings)
+        #expect(view.subviews[1] === view.blurred) // Yap: the backdrop layer's blur, hidden until set
+        #expect(view.subviews[2] === view.veiled)
+        #expect(view.subviews[3] === view.coating)
+        #expect(view.subviews[4] === view.drawings)
         #expect(view.glass.material == .hudWindow)
         #expect(view.hitTest(.zero) == nil)
     }
@@ -133,9 +134,9 @@ struct WindowGlassTests {
 
         view.wear(saved)
         #expect(view.glassStyle == .off)
-        #expect(view.subviews.count == 4)
-        #expect(view.subviews[0] === view.glass && view.subviews[1] === view.veiled
-                && view.subviews[2] === view.coating && view.subviews[3] === view.drawings)
+        #expect(view.subviews.count == 5)
+        #expect(view.subviews[0] === view.glass && view.subviews[1] === view.blurred && view.subviews[2] === view.veiled
+                && view.subviews[3] === view.coating && view.subviews[4] === view.drawings)
         #expect(!view.coating.isHidden)
         #expect(view.coating.gradient.colors as? [CGColor] == stops)
         #expect(!view.coating.grain.isHidden)
@@ -153,7 +154,7 @@ struct WindowGlassTests {
         view.wear(SpaceWash.Paint(color: .red, grain: 1, colors: [.blue], transparency: 0.8, glass: true))
         view.applyGlass(style: .opaque, dark: true)
         let layer = try #require(view.coating.layer)
-        #expect(view.subviews.count == 4)
+        #expect(view.subviews.count == 5)
         #expect(view.glass.isHidden && !view.coating.isHidden)
         #expect(layer.opacity == 1)
         #expect(!view.coating.gradient.isHidden)

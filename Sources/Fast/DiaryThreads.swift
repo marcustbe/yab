@@ -121,7 +121,7 @@ extension Diary {
         let day = Diary.dayName(from)
         let rows = query("""
         SELECT v.id, v.key, v.at, COALESCE(v.space, ''), p.title, p.host, v.thread,
-          (SELECT body FROM words w WHERE w.key = v.key AND w.kind = 1 LIMIT 1)
+          (SELECT body FROM words w WHERE w.rowid = (SELECT MIN(k.id) FROM wordkeys k WHERE k.key = v.key AND k.kind = 1))
         FROM visits v JOIN pages p ON p.key = v.key
         WHERE v.at >= ? AND v.at < ? AND v.quiet = 0 ORDER BY v.at
         """, [from.timeIntervalSince1970, to.timeIntervalSince1970])
@@ -218,7 +218,7 @@ extension Diary {
             threadAsked.insert(id)
             guard let thread = threadNow(id) else { continue }
             let passages = Dictionary(uniqueKeysWithValues: thread.pages.prefix(6).map { page in
-                (page.key, string("SELECT body FROM words WHERE key = ? AND kind = 1 LIMIT 1", [page.key]) ?? "")
+                (page.key, string("SELECT body FROM words WHERE rowid = (SELECT MIN(id) FROM wordkeys WHERE key = ? AND kind = 1)", [page.key]) ?? "")
             })
             let prompt = DayThreads.prompt(pages: thread.pages.map { ($0.title, $0.host, passages[$0.key] ?? "") },
                                            acts: thread.did.map { $0.words })
@@ -408,7 +408,7 @@ extension Diary {
                 self.exec("COMMIT")
                 for key in whole {
                     taken.looks += self.query("SELECT key, image FROM looks WHERE key = ?", [key]).map(\.values)
-                    taken.words += self.query("SELECT key, kind, title, body FROM words WHERE key = ?", [key]).map(\.values)
+                    taken.words += self.wordRows(key)
                     for file in [Diary.shot(key), Diary.og(key)] {
                         if let data = try? Data(contentsOf: file) { taken.files.append((file, data)) }
                     }
@@ -440,9 +440,9 @@ extension Diary {
                 let id = self.write(visit.url, title: visit.title, at: visit.at, count: 1)
                 self.run("UPDATE visits SET space = ?, quiet = ? WHERE id = ?", [visit.space, visit.quiet ? 1 : 0, id])
                 let key = Diary.key(visit.url)
-                if !visit.text.isEmpty, self.int("SELECT 1 FROM words WHERE key = ? AND kind = 1", [key]) == nil {
+                if !visit.text.isEmpty, self.int("SELECT 1 FROM wordkeys WHERE key = ? AND kind = 1", [key]) == nil {
                     for body in Diary.passages(of: visit.text) {
-                        self.run("INSERT INTO words(key, kind, title, body) VALUES(?, 1, '', ?)", [key, body])
+                        self.addWords(key, kind: 1, title: "", body: body)
                     }
                     self.run("UPDATE pages SET read = ? WHERE key = ?", [visit.at.timeIntervalSince1970, key])
                 }

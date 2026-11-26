@@ -610,7 +610,7 @@ enum Mcp {
         "tabs": "List the tabs open in Yab, the user's and the agents'. Only when the user refers to an existing tab; never pick a user tab by its URL.",
         "open": "Open a URL in an agent tab, signed in to the user's sites. Never reuses a user tab. Returns its id and a snapshot. urls opens several; space picks the space it is signed in from.",
         "navigate": "Send a tab you work in to a URL, or back, forward or reload. Returns a snapshot.",
-        "snapshot": "A page as a tree with ref ids. interactive (default true) lists what can be acted on; false gives all its text structure. ref narrows it to one element.",
+        "snapshot": "A page as a tree with ref ids. interactive (default true) lists what can be acted on; false gives all its text structure. ref narrows it to one element, within to a CSS selector (main). Alike rows fold: e218–e222 button \"New\" ×5. inspect: words or a selector, answered with each match, hidden too: role, name, ref, what hides it, data-*/aria-*, ancestors.",
         "click": "Click by ref. Returns what changed, or the new page. If something covers it, says what and doesn't click. x and y instead of ref for a canvas or map, in the latest screenshot's pixels.",
         "drag": "Drag by ref: onto another (to) or by dx, dy. x, y, toX, toY for what has no ref, in the latest screenshot's pixels.",
         "upload": "Attach files from this Mac. ref is the Upload button, drop zone or file field; never click it first or ask the person to pick. Absolute or ~/ paths, nothing hidden.",
@@ -618,7 +618,7 @@ enum Mcp {
         "close": "Close a tab you opened, or hand back a user's tab you worked in.",
         "sign_in": "Sign in on this tab with a password Yab keeps, filled by Yab and never shown to you. user picks the account. Call again for the next step. If it says a password manager is locked or there is none, call handoff.",
         "handoff": "Ask the user to take over a tab and wait until done: a captcha at once, or a sign-in when `signs in with:`, sign_in and a mailed code can't do it. seconds is how long (default 300). optional: they may skip and you carry on.",
-        "run": "Several steps in one call, as JavaScript. Each method is the tool of that name, same checks. const t = open(url) or tab(id); t.locate(['Email', 'Save']) gives every name's ref in one look, t.find, t.snapshot, t.click(ref), t.type(ref, text), t.choose, t.press, t.hover, t.drag, t.scroll, t.dialog, t.text, t.wait(words), t.eval(js), t.upload(ref, paths), t.navigate, t.close. sleep(ms). keep lasts between runs. Print with console.log. At most 200 steps. Each action returns what changed.",
+        "run": "Several steps in one call, as JavaScript. Each method is the tool of that name, same checks. const t = open(url) or tab(id); t.locate(['Email', 'Save']) gives every name's ref in one look (exact name, then real controls over wrapper rows; ties are printed), t.find, t.candidates, t.inspect(words or selector), t.snapshot, t.click(ref), t.type(ref, text), t.choose, t.press, t.hover, t.drag, t.scroll, t.dialog, t.text, t.wait(words), t.eval(js), t.upload(ref, paths), t.navigate, t.close. sleep(ms). keep lasts between runs. Print with console.log. At most 200 steps. Each action returns what changed.",
     ]
 
     /// A page's words with the answer that lands on it, so reading it isn't

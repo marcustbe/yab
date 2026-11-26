@@ -845,6 +845,8 @@ extension Browser {
             decisionHandler(said)
             return
         }
+        // Never asked (SiteNotices.mayAsk): no, and nothing remembered.
+        guard SiteNotices.mayAsk else { decisionHandler(false); return }
         guard SiteNotices.working, !origin.host.isEmpty, let tab = (webView as? any PageHandle).flatMap({ self.tab(owning: $0) }) else {
             decisionHandler(false)
             return

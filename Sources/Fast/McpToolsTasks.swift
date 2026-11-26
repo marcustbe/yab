@@ -40,8 +40,13 @@ extension Mcp {
                 for id in ids where states[id].map({ running.contains($0["state"] as? String ?? "") }) ?? true {
                     states[id] = wire(["do": "agent-wait", "session": id, "seconds": 0, "report": true])
                 }
-                if ids.allSatisfy({ !running.contains(states[$0]?["state"] as? String ?? "") }) { break }
-                usleep(1_000_000)
+                guard let first = ids.first(where: { running.contains(states[$0]?["state"] as? String ?? "") }) else { break }
+                // Held on the first still at work instead of a fixed sleep:
+                // back as soon as it moves or ends, a second at most.
+                let began = Date()
+                states[first] = wire(["do": "agent-wait", "session": first, "seconds": max(0.1, min(1, limit.timeIntervalSinceNow)), "report": true])
+                // It moved but goes on: a breath before all are asked again.
+                if running.contains(states[first]?["state"] as? String ?? ""), Date().timeIntervalSince(began) < 0.2 { usleep(200_000) }
             } while Date() < limit
             let parts = ids.map { id -> String in
                 let got = states[id] ?? [:]

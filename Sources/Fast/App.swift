@@ -250,7 +250,7 @@ private struct ViewItems: View {
                 .shortcut(.closeChat)
         }
         // Developer Mode is switched where the site's other settings
-        // are, ⌘E, and in ⌘K and Settings › Developers (DevMode.swift).
+        // are, ⇧⌘E, and in ⌘K and Settings › Developers (DevMode.swift).
     }
 }
 
@@ -938,6 +938,7 @@ struct ContentView: View {
     @State private var chatWidest: CGFloat = .infinity
     @State private var chatRoom = ChatRoomWidest()
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
 
 
     /// The window: room at the top, one stage for the page, and the row when
@@ -969,7 +970,8 @@ struct ContentView: View {
                                         ? LookCard.colors(SpacePaint(browser.prefs), dark: scheme == .dark, site: site).map { Color(nsColor: $0) } : [],
                                      glass: glassActive,
                                      drawings: browser.prefs.backdrop != .site && !privateWindow ? LookDrawings.Set(rawValue: browser.prefs.lookDrawings) : nil,
-                                     drawingsStrength: browser.prefs.lookDrawingsStrength, step: step).environment(browser)
+                                     drawingsStrength: browser.prefs.lookDrawingsStrength, step: step,
+                                     blur: browser.prefs.backdropBlur).environment(browser)
                     }
                 }
                 // A space's color going or coming over it (SpaceWash).
@@ -979,7 +981,17 @@ struct ContentView: View {
                     // rest of the window keeps the plain ground the page
                     // lies on, as it does with no backdrop at all.
                     Palette.ground
-                        .padding(browser.flank == .left ? .leading : .trailing, browser.sideShown)
+                        // The column's room kept while it slides away (⌘S).
+                        .padding(browser.flank == .left ? .leading : .trailing,
+                                 sideFolding ? max(browser.sideShown, browser.prefs.sideWidth) : browser.sideShown)
+                        // And the chat's column, flush on the other side,
+                        // on the same backdrop as the tabs' (Yap).
+                        // Held while it slides away too: let go at once,
+                        // this white ran under the departing column, which
+                        // shows what is under it, and the column flashed
+                        // white before it moved (2026-11-25).
+                        .padding(browser.chatLeads ? .leading : .trailing,
+                                 browser.chatFlush && (browser.chatOpen || browser.chatMoving) ? chatShown : 0)
                 } else {
                 // Not under the tabs: a real view takes a click before
                 // anything SwiftUI draws over it, and over the whole window
@@ -1020,6 +1032,7 @@ struct ContentView: View {
                 if sidebar && browser.flank == .left {
                     Color.clear
                         .frame(width: browser.sideShown)
+                        .overlay(alignment: .trailing) { columnHairline }
                         .transition(.move(edge: .leading))
                 }
 
@@ -1052,7 +1065,10 @@ struct ContentView: View {
                         let devRim = DevRoom.Rim(card: laid)
                         // A chat in full on the right, the page making room
                         // as it does for the sheet (ChatColumn.swift).
-                        ChatRoom(open: browser.chatOpen, rim: devRim, width: chatShown, leading: browser.chatLeads) {
+                        // Edge to edge, the chat's column is a column as
+                        // the tabs' is: flush, on the window's own ground.
+                        let chatRim = browser.chatFlush ? DevRoom.Rim.flush : devRim
+                        ChatRoom(open: browser.chatOpen, rim: chatRim, width: chatShown, leading: browser.chatLeads) {
                         DevRoom(open: devHere && browser.devOpen && !browser.devDetached, side: browser.devSide, rim: devRim, height: devSize.height, width: devSize.width) {
                         SplitRoom(drag: browser.splitDrag, preview: browser.splitPreview, share: browser.stagePair?.share ?? 0.5, book: browser.splitBook, measured: { browser.floorWindow() }) {
                             ForEach(0..<2, id: \.self) { slot in
@@ -1081,14 +1097,14 @@ struct ContentView: View {
                             if browser.chatOpen || browser.chatMoving || !Extensions.all.allSatisfy({ $0.panelPages(in: browser).isEmpty }) {
                                 // Moved by Core Animation, in a hosting view
                                 // of its own, the air on its left its edge's.
-                                ChatColumnHost(browser: browser, shown: browser.chatOpen, corner: devRim.corner, width: chatShown, leading: browser.chatLeads)
+                                ChatColumnHost(browser: browser, shown: browser.chatOpen, corner: chatRim.corner, width: chatShown, leading: browser.chatLeads)
                                     .padding(browser.chatLeads ? .trailing : .leading, -Backdrop.inset)
                             }
                         }
                             // How wide the column may be beside the page,
                             // which keeps 400 as beside the developer tools.
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room in
-                                let widest = room - devRim.gap - devRim.inset - DevLook.pageBeside
+                                let widest = room - chatRim.gap - chatRim.inset - DevLook.pageBeside
                                 ChatLook.widest = widest
                                 let was = chatRoom.widest
                                 chatRoom.widest = widest
@@ -1211,6 +1227,7 @@ struct ContentView: View {
                 if sidebar && browser.flank == .right {
                     Color.clear
                         .frame(width: browser.sideShown)
+                        .overlay(alignment: .leading) { columnHairline }
                         .transition(.move(edge: .trailing))
                 }
             }
@@ -1421,13 +1438,27 @@ struct ContentView: View {
     /// rather than the page (DevMode.swift).
     private var devTrail: CGFloat {
         let rim = DevRoom.Rim(card: laid)
-        let chat = browser.chatOpen && !browser.chatLeads ? ChatRoom.room(rim, width: chatShown) : 0
+        // Flush, the chat's room is its own width, no gap or inset: the
+        // corner's notices stand as far from it as from the top (Yap).
+        let chat = browser.chatOpen && !browser.chatLeads ? ChatRoom.room(browser.chatFlush ? .flush : rim, width: chatShown) : 0
         guard browser.devOpen, browser.toolsFront != nil, browser.devSide == .right else { return chat }
         return chat + DevLook.width(in: browser.devRoomWidth, wanted: devSize.width) + rim.gap + rim.inset
     }
 
     /// The chat's column as wide as dragged, less in a room too narrow for
     /// it, as the developer tools beside the page (DevLook.width(in:)).
+    /// Edge to edge, a hairline where the column ends, one device pixel,
+    /// as Ghost's sidebar has it, on the column's side of the edge: over
+    /// the page, a Chromium page's own layer could cover it (Yap).
+    @ViewBuilder private var columnHairline: some View {
+        if !laid, browser.sideShown > 0 {
+            Rectangle()
+                .fill(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.1))
+                .frame(width: 1 / displayScale)
+                .allowsHitTesting(false)
+        }
+    }
+
     private var chatShown: CGFloat { max(ChatLook.least, min(browser.chatWidth, chatRoom.widest)) }
 
     /// With two halves and the left one in front, the room the right one
@@ -1464,14 +1495,37 @@ struct ContentView: View {
     /// backdrop, glass and all, as on a color, the page still edge to edge
     /// and not laid on it as a card (#256).
     private var edgeBackdrop: NSColor? {
-        guard browser.prefs.edgeBackdrop else { return nil }
+        // The chat's column, flush, stands on it too: with the tabs'
+        // column put away it went white, the window's whole ground the
+        // page's (Yap).
+        guard browser.prefs.edgeBackdrop || sideFolding || (browser.chatFlush && (browser.chatOpen || browser.chatMoving)) else { return nil }
         if privateWindow { return Self.privateBackdrop }
         return browser.prefs.swatch.color(dark: scheme == .dark, custom: browser.prefs.backdropColor)
     }
 
     /// The space's look is on glass: its color a tint on the window's
     /// Liquid Glass, its words the glass's own (Tone.glass).
-    private var glassActive: Bool { browser.prefs.wearsGlass && !privateWindow }
+    private var glassActive: Bool { (browser.prefs.wearsGlass || chatGlass || foldGlass) && !privateWindow }
+
+    /// Edge to edge, the tabs' column going away or coming back (⌘S): the
+    /// backdrop and its glass stay under it until it has gone. Let go at
+    /// once, the window's white ground lay under the see-through column
+    /// as it slid, a white flash (Yap, 2026-11-25).
+    private var sideFolding: Bool {
+        browser.prefs.backdrop == .none && browser.prefs.sidebar && browser.folding
+    }
+    private var foldGlass: Bool {
+        browser.prefs.lookGlass && WindowGlassPolicy.supported && sideFolding
+    }
+
+    /// The flush chat column wears the look's glass with the tabs' column
+    /// put away too: `wearsGlass` asked for the tabs' column docked, and
+    /// without it the chat's ground went to the plain frost, whiter, with
+    /// no glass (Yap, 2026-11-25).
+    private var chatGlass: Bool {
+        browser.prefs.lookGlass && WindowGlassPolicy.supported && browser.chatFlush
+            && (browser.chatOpen || browser.chatMoving)
+    }
 
     /// The backdrop as the chrome on it wears it: its brightness decides the
     /// ink, and the live tab is a chip lifted off it.
@@ -2249,6 +2303,16 @@ struct ContentView: View {
         let responder = event.window?.firstResponder
         guard !reserved, let page = (responder as? PageView).map({ $0.url }) ?? (responder as? ChromiumPage).map({ $0.url }),
               !MailPage.isMail(page) else { return false }
+        // A Chromium page never takes the ⌘ keys that make and close tabs
+        // and windows (ChromiumPage.offersCommandToPage): handed one, it was
+        // lost on the way, nothing sending it back, and ⇧⌘T did nothing on
+        // a Chromium tab (Yap, 2026-11-25).
+        // The menu's item can't be relied on to catch it either: its
+        // enabled state is drawn from the commands' own graph.
+        if responder is ChromiumPage, event.modifierFlags.contains(.command),
+           let letter = event.charactersIgnoringModifiers?.lowercased(), ["t", "n", "w"].contains(letter) {
+            return false
+        }
         if let passed = ContentView.passed, PageView.same(passed, event) {
             ContentView.passed = nil
             return false
@@ -2408,7 +2472,9 @@ struct ContentView: View {
             AgentFeed.shared.handBack(tab)
             return true
         }
-        if Keymap.shared.matches(event, .closeChat) {
+        if Keymap.shared.matches(event, .closeChat)
+            || (Keymap.shared.chosen[Shortcut.Action.closeChat.rawValue] == nil
+                && Hotkey.readings(event).contains(Shortcut.chatEscape)) {
             if !event.isARepeat { browser.toggleChat() }
             return true
         }

@@ -461,6 +461,9 @@ struct LookFields {
     /// No Color (Swatch.plain), the Grays page's first dot; none where a
     /// look has no window to follow light and dark.
     var plain: Binding<Bool>? = nil
+    /// How much the desktop behind a see-through window is blurred, in
+    /// points (Preferences.backdropBlur); none where a look has no window.
+    var blur: Binding<Double>? = nil
 
     /// The space on screen's, worn as it changes.
     @MainActor static func prefs(_ prefs: Preferences) -> LookFields {
@@ -479,7 +482,8 @@ struct LookFields {
                        var next = SpacePaint(prefs)
                        next.wearPlain()
                        next.wear(prefs)
-                   }))
+                   }),
+                   blur: Binding(get: { prefs.backdropBlur }, set: { prefs.backdropBlur = $0 }))
     }
 
     /// A look held whole and written back whole. The editor starts from a
@@ -554,9 +558,24 @@ struct LookControls: View {
                     }
                 }
             }
+            // Yap: the desktop's blur behind a see-through window, as far as
+            // Ghost's goes, where the system's material had one amount.
+            // On Liquid Glass too (2026-11-25): the glass alone hardly blurs.
+            if let blur = look.blur, look.transparency.wrappedValue > 0 {
+                let rest = look.glass?.wrappedValue == true ? WindowBackdropView.glassBlur : Self.systemBlur
+                let points = blur.wrappedValue < 0 ? rest : blur.wrappedValue
+                section("Background blur", value: "\(Int(points.rounded())) pt") {
+                    LookSlider(track: .drawings, value: CGFloat(points / Self.mostBlur), step: 0.01, reset: CGFloat(rest / Self.mostBlur),
+                               says: { "Blur \(Int((Double($0) * Self.mostBlur).rounded())) pt" }) { blur.wrappedValue = Double($0) * Self.mostBlur }
+                }
+            }
         }
         .frame(width: width, alignment: .leading)
     }
+
+    /// About the system's own frost, where the slider starts (Yap).
+    static let systemBlur: Double = 30
+    static let mostBlur: Double = 200
 
     private func section<Body: View>(_ title: String, value: String? = nil, first: Bool = false, @ViewBuilder body: () -> Body) -> some View {
         VStack(alignment: .leading, spacing: 8) {

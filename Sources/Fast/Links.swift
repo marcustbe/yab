@@ -297,6 +297,7 @@ final class Links: NSObject, NSApplicationDelegate {
         // place, not after a slide over a black desktop (PageFullScreenMove).
         MainActor.assumeIsolated { PageFullScreenMove.watch() }
         if Headless.on { MainActor.assumeIsolated { Headless.launch() } } else { Links.standUp() }
+        MainActor.assumeIsolated { BehindDesktop.start() }
         MainActor.assumeIsolated { AppIconStyle.applySaved() }
         // The Mac turning light or dark, not the Theme: the Dock follows the
         // Mac. A beat after, so the setting has turned over (Browser.relook).

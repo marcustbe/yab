@@ -225,6 +225,12 @@ final class SyncCenter: ObservableObject {
     private var walletSeen = Set<String>()
     private var walletEpoch = 0
     private var walletChanges = -1
+    /// What the half-minute look last found of the small files, the icons,
+    /// the memory folder and the form answers (dates and sizes, `quietLook`).
+    private var quietSigns: [String: Int] = [:]
+    private var quietLooks = 0
+    /// History changed since the last flush of places.
+    private var placesMoved = true
     /// Passwords and cards go with the rest, unless turned off.
     @Published var passwords = SyncWallet.on {
         didSet {
@@ -945,7 +951,8 @@ final class SyncCenter: ObservableObject {
             .dropFirst()
             .sink { [weak self] _ in self?.changed(SyncShapes.bookmark) }
             .store(in: &bag)
-        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+        // Yab's own settings only: AppKit's writes to other domains say nothing to sync.
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: Store.settings)
             .sink { [weak self] _ in self?.changed(SyncShapes.setting) }
             .store(in: &bag)
         Extensions.shared.$installed.dropFirst()
@@ -958,8 +965,11 @@ final class SyncCenter: ObservableObject {
             .sink { [weak self] _ in self?.changed(SyncAddons.plugin) }
             .store(in: &bag)
         // The keychain says nothing when it changes; Yab counts its own
-        // writes, and a count that moved is read again.
-        Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+        // writes, says so (Vault.changedNote), and a count that moved is
+        // read again.
+        NotificationCenter.default.publisher(for: Vault.changedNote)
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+            .prepend(Notification(name: Vault.changedNote))
             .sink { [weak self] _ in
                 guard let self, Vault.changes != self.walletChanges else { return }
                 self.changed(SyncWallet.login)
@@ -1010,18 +1020,77 @@ final class SyncCenter: ObservableObject {
                 .sink { [weak self] _ in self?.client?.sayPresence() }
                 .store(in: &bag)
         }
-        // The small files have no word of their own when they change: read
-        // every half minute, which costs a few kilobytes of reading.
-        Timer.publish(every: 30, on: .main, in: .common).autoconnect()
-            .sink { [weak self] _ in
-                self?.changed(SyncShapes.file)
-                self?.changed(SyncShapes.answer)
-                self?.changed(SyncShapes.icon)
-                self?.changed(SyncShapes.memory)
-                self?.changed(SyncShapes.visit)
-                self?.changed(SyncChats.chat)
-            }
+        // The small files have no word of their own when they change: their
+        // dates and sizes are looked at every half minute, and only what
+        // moved is read and told to the journal (`quietLook`).
+        quietSigns = [:]
+        quietLooks = 0
+        placesMoved = true
+        History.shared.objectWillChange
+            .sink { [weak self] _ in self?.placesMoved = true }
             .store(in: &bag)
+        Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.quietLook() }
+            .store(in: &bag)
+    }
+
+    /// Every half minute: what changed since the last look is marked due.
+    /// Every tenth look (five minutes) all of it goes, as every look once
+    /// did: places and chats also leave their windows with time alone.
+    private func quietLook() {
+        quietLooks += 1
+        if quietLooks % 10 == 0 {
+            placesMoved = false
+            for collection in [SyncShapes.file, SyncShapes.answer, SyncShapes.icon, SyncShapes.memory, SyncShapes.visit, SyncChats.chat] {
+                changed(collection)
+            }
+            return
+        }
+        // A wallet change missed while sync was busy applying.
+        if Vault.changes != walletChanges { changed(SyncWallet.login) }
+        if placesMoved || !History.shared.cuts.isEmpty {
+            placesMoved = false
+            changed(SyncShapes.visit)
+        }
+        let store = Store.folder, memory = Memory.folder, answers = FormAnswers.file, small = SyncShapes.files
+        let (file, icon, notes, answer) = (SyncShapes.file, SyncShapes.icon, SyncShapes.memory, SyncShapes.answer)
+        DispatchQueue.global(qos: .utility).async {
+            let signs = [
+                file: Self.sign(small.map { store.appendingPathComponent($0) }),
+                icon: Self.sign(folder: store.appendingPathComponent("custom-icons"), deep: false),
+                notes: Self.sign(folder: memory, deep: true),
+                answer: Self.sign([answers]),
+            ]
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for (collection, sign) in signs where self.quietSigns[collection] != sign {
+                    self.quietSigns[collection] = sign
+                    self.changed(collection)
+                }
+            }
+        }
+    }
+
+    /// The names, dates and sizes of files, without reading them.
+    nonisolated static func sign(_ files: [URL]) -> Int {
+        var hasher = Hasher()
+        for url in files {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            hasher.combine(url.path)
+            hasher.combine(values?.contentModificationDate)
+            hasher.combine(values?.fileSize)
+        }
+        return hasher.finalize()
+    }
+
+    nonisolated static func sign(folder: URL, deep: Bool) -> Int {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles]
+        if !deep { options.insert(.skipsSubdirectoryDescendants) }
+        let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys, options: options)
+        var files: [URL] = []
+        while let url = walker?.nextObject() as? URL { files.append(url) }
+        return sign(files.sorted { $0.path < $1.path })
     }
 
     /// The front tab's place on its page, read, then said with the presence;
@@ -1120,6 +1189,40 @@ final class SyncCenter: ObservableObject {
         }
     }
 
+    /// The settings as last told to the journal: a flush with the same
+    /// settings (a write to a key that doesn't sync) skips the reconcile.
+    /// Forgotten when settings come in or the journal is another.
+    nonisolated static let settingsTold = SettingsTold()
+
+    final class SettingsTold: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var journal: Journal?
+        private var shaped: SyncShapes.Collection?
+        private var flags: [Bool] = []
+
+        private func key(_ settings: [String: Any], addons: Bool) -> (SyncShapes.Collection, [Bool]) {
+            (SyncShapes.settings(settings, addons: addons),
+             [addons, settings[SyncShapes.shortcutsSplit] as? Bool == true, AppIconGrants.ownsLocalCharm(settings)])
+        }
+
+        func same(_ settings: [String: Any], addons: Bool, journal: Journal) -> Bool {
+            let (shaped, flags) = key(settings, addons: addons)
+            lock.lock(); defer { lock.unlock() }
+            return self.journal === journal && self.shaped == shaped && self.flags == flags
+        }
+
+        func told(_ settings: [String: Any], addons: Bool, journal: Journal) {
+            let (shaped, flags) = key(settings, addons: addons)
+            lock.lock(); defer { lock.unlock() }
+            (self.journal, self.shaped, self.flags) = (journal, shaped, flags)
+        }
+
+        func forget() {
+            lock.lock(); defer { lock.unlock() }
+            (journal, shaped, flags) = (nil, nil, [])
+        }
+    }
+
     /// What a flush took from the main thread, for `tell`.
     struct Flush: @unchecked Sendable {
         var collections: Set<String>
@@ -1185,8 +1288,10 @@ final class SyncCenter: ObservableObject {
         if let bookmarks = read.bookmarks {
             try journal.reconcile(SyncShapes.bookmark, SyncShapes.bookmarks(bookmarks, orders: orders(SyncShapes.bookmark, in: journal)))
         }
-        if let settings = read.settings, let keys = try SyncShapes.reconcileSettings(journal, settings, addons: read.addons) {
-            DispatchQueue.main.async { Self.takeShortcuts(keys, split: true) }
+        if let settings = read.settings, !settingsTold.same(settings, addons: read.addons, journal: journal) {
+            let keys = try SyncShapes.reconcileSettings(journal, settings, addons: read.addons)
+            settingsTold.told(settings, addons: read.addons, journal: journal)
+            if let keys { DispatchQueue.main.async { Self.takeShortcuts(keys, split: true) } }
         }
         if let routines = read.routines { try SyncShapes.reconcileRoutines(journal, routines, device: read.device) }
         if let projects = read.projects { try journal.reconcile(SyncShapes.project, SyncShapes.projects(projects)) }
@@ -1231,6 +1336,8 @@ final class SyncCenter: ObservableObject {
     }
 
     private func flushed(_ collections: Set<String>, journal: Journal, failed: Bool) {
+        // Not told: the next look reads it all again.
+        if failed { quietSigns = [:]; placesMoved = true }
         if !failed {
             do {
                 if collections.contains(SyncWallet.login) {
@@ -1485,17 +1592,17 @@ final class SyncCenter: ObservableObject {
 
     nonisolated private static func count(_ journal: Journal, extensions: Int) -> [String: Int] {
         [
-            SyncShapes.space: journal.living(SyncShapes.space).count,
-            SyncShapes.tab: journal.living(SyncShapes.tab).count,
+            SyncShapes.space: journal.livingCount(SyncShapes.space),
+            SyncShapes.tab: journal.livingCount(SyncShapes.tab),
             SyncShapes.bookmark: journal.living(SyncShapes.bookmark).filter { $0["url"] != nil }.count,
-            SyncShapes.setting: journal.living(SyncShapes.setting).count,
-            SyncShapes.file: journal.living(SyncShapes.file).count + journal.living(SyncShapes.icon).count + journal.living(SyncShapes.answer).count,
-            SyncShapes.routine: journal.living(SyncShapes.routine).count,
-            SyncShapes.visit: journal.living(SyncShapes.visit).count,
-            SyncChats.chat: journal.living(SyncChats.chat).count,
+            SyncShapes.setting: journal.livingCount(SyncShapes.setting),
+            SyncShapes.file: journal.livingCount(SyncShapes.file) + journal.livingCount(SyncShapes.icon) + journal.livingCount(SyncShapes.answer),
+            SyncShapes.routine: journal.livingCount(SyncShapes.routine),
+            SyncShapes.visit: journal.livingCount(SyncShapes.visit),
+            SyncChats.chat: journal.livingCount(SyncChats.chat),
             SyncShapes.memory: Set(journal.living(SyncShapes.memory).map { $0["day"]?.string ?? $0.id }).count,
-            SyncWallet.login: journal.living(SyncWallet.login).count,
-            SyncWallet.card: journal.living(SyncWallet.card).count + journal.living(SyncWallet.address).count,
+            SyncWallet.login: journal.livingCount(SyncWallet.login),
+            SyncWallet.card: journal.livingCount(SyncWallet.card) + journal.livingCount(SyncWallet.address),
             SyncAddons.ext: extensions,
         ]
     }
@@ -1798,6 +1905,7 @@ final class SyncCenter: ObservableObject {
         }
 
         if let settings = by[SyncShapes.setting] {
+            Self.settingsTold.forget()
             let split = Store.settings.bool(forKey: SyncShapes.shortcutsSplit)
             for record in settings where SyncShapes.syncs(record.id) && (SyncAddons.on || !SyncShapes.extensionSetting(record.id)) {
                 // Keys come one an action once this Mac has split them, and

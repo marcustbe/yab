@@ -765,7 +765,8 @@ final class ColumnEndsLayers {
     }
 
     @MainActor func depth(_ depth: ColumnEnds.Depth, grain: Double, tone: Bool) {
-        let grain = tone ? grain : 0
+        // No blur at the ends (ColumnEnds.clean): no grain laid back over one.
+        let grain = tone && !ColumnEnds.clean ? grain : 0
         guard depth != now || grain != self.grain else { return }
         now = depth
         self.grain = grain

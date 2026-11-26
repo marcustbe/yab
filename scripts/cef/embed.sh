@@ -89,6 +89,19 @@ PY
 SIGN=(--force --options runtime --sign "$IDENTITY")
 if [ "$IDENTITY" = - ]; then SIGN+=(--timestamp=none); else SIGN+=(--timestamp); fi
 if [ -n "${YAB_SIGN_KEYCHAIN:-}" ]; then SIGN+=(--keychain "$YAB_SIGN_KEYCHAIN"); fi
+# Ad hoc, every signature is its own identity, so the hardened runtime's
+# library validation refuses to let a helper load the ad hoc CEF framework
+# ("different Team IDs") and Chromium never starts. Local builds let the
+# helpers load it; Developer ID builds keep validation on.
+HELPER_ENT="$HERE/helper-entitlements.plist" JIT_ENT="$HERE/helper-jit-entitlements.plist"
+if [ "$IDENTITY" = - ]; then
+  ENT_DIR="$(mktemp -d)"
+  for NAME in helper-entitlements helper-jit-entitlements; do
+    cp "$HERE/$NAME.plist" "$ENT_DIR/$NAME.plist"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$ENT_DIR/$NAME.plist"
+  done
+  HELPER_ENT="$ENT_DIR/helper-entitlements.plist" JIT_ENT="$ENT_DIR/helper-jit-entitlements.plist"
+fi
 # Sign every Mach-O leaf first, including framework dylibs and crashpad_handler.
 # Materialize the list so an enumeration failure cannot disappear inside a pipe.
 LIST="$(mktemp -t yab-cef-sign)"
@@ -108,8 +121,8 @@ while IFS= read -r -d '' BINARY; do
 done < "$LIST"
 codesign "${SIGN[@]}" "$FRAMEWORK"
 for SUFFIX in '' ' (GPU)' ' (Renderer)' ' (Plugin)' ' (Alerts)'; do
-  ENT="$HERE/helper-entitlements.plist"
-  case "$SUFFIX" in ' (GPU)'|' (Renderer)') ENT="$HERE/helper-jit-entitlements.plist" ;; esac
+  ENT="$HELPER_ENT"
+  case "$SUFFIX" in ' (GPU)'|' (Renderer)') ENT="$JIT_ENT" ;; esac
   codesign "${SIGN[@]}" --entitlements "$ENT" "$FRAMEWORKS/YabCore Helper$SUFFIX.app"
 done
 # The normal assembly also contains a Dock tile plug-in. Its signature must
@@ -120,16 +133,23 @@ fi
 if [ -f "$APP/Contents/MacOS/YabCore" ]; then
   # Preserve the old code identifier for existing keychain access requirements
   # while changing its LaunchServices identity through the nested plist.
-  codesign "${SIGN[@]}" --entitlements "$HERE/helper-entitlements.plist" "$APP/Contents/MacOS/YabCore"
+  codesign "${SIGN[@]}" --entitlements "$HELPER_ENT" "$APP/Contents/MacOS/YabCore"
   CORE_IDENTIFIER="$(codesign -dvv "$APP/Contents/MacOS/YabCore" 2>&1 | sed -n 's/^Identifier=//p')"
   [ -n "$CORE_IDENTIFIER" ] || { echo 'CEF: missing helper code identifier' >&2; exit 1; }
   python3 "$HERE/package_core.py" "$APP"
-  codesign "${SIGN[@]}" --identifier "$CORE_IDENTIFIER" --entitlements "$HERE/helper-entitlements.plist" "$FRAMEWORKS/YabCore.app"
+  codesign "${SIGN[@]}" --identifier "$CORE_IDENTIFIER" --entitlements "$HELPER_ENT" "$FRAMEWORKS/YabCore.app"
 fi
 UPDATER="$APP/Contents/MacOS/YabUpdater"
 if [ -f "$UPDATER" ]; then
   BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
   codesign "${SIGN[@]}" --identifier "$BUNDLE_ID.updater" "$UPDATER"
+fi
+# The official CEF build has no Safe Storage broker (Yab's patch 0129), and
+# YabCore refuses to start on it unless told to use Chromium's mock keychain.
+# Mark the app so it says so when it starts the helper (ChromiumProcess).
+if ! grep -rqs CEF_YAB_SAFE_STORAGE_BROKER_VERSION "$CEF/include"; then
+  /usr/libexec/PlistBuddy -c "Delete :YabStockCEF" "$APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :YabStockCEF bool true" "$APP/Contents/Info.plist"
 fi
 codesign "${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP"
 codesign --verify --deep --strict "$APP"

@@ -19,6 +19,8 @@ public actor YabCoreClient {
     public nonisolated let events: AsyncStream<YabCoreEvent>
     private nonisolated let eventFlow: EventFlow
     private let socket: Socket
+    /// One for every request: a fresh one per message cost as much as the write.
+    private let encoder = JSONEncoder()
     private let diagnosticObservation: Bool
     private let diagnosticImagePinned: Bool
     private var originalDiagnosticHello: JSONValue?
@@ -194,7 +196,7 @@ public actor YabCoreClient {
     private func receive(_ data: Data) {
         guard connected else { return }
         do {
-            let message = try JSONDecoder().decode(Envelope.self, from: data)
+            let message = try Envelope(wire: data)
             guard message.v == 1 else { throw YabCoreError.protocolViolation("Unsupported protocol version") }
             if let id = message.id {
                 if originalReplyLedger.contains(id) {
@@ -260,7 +262,7 @@ public actor YabCoreClient {
     func retainScriptBundles(_ hello: JSONValue) { scriptBundles.enabled = hello["scriptBundles"] == .number(1) }
     /// scripts.install naming a bundle defined once (ScriptBundles).
     private func installShared(_ scripts: JSONValue, params: [String: JSONValue], timeout: TimeInterval) async throws -> JSONValue {
-        let identity = try ScriptBundles.identity(scripts)
+        let identity = try scriptBundles.identity(of: scripts)
         let bundle = scriptBundles.use(identity) { name in
             Task { [weak self] in
                 guard let self else { throw YabCoreError.disconnected }
@@ -308,7 +310,7 @@ public actor YabCoreClient {
             guard connected else { throw YabCoreError.disconnected }
         }
         let id = UUID().uuidString
-        let data = try JSONEncoder().encode(Request(id: id, method: method, params: params, timeout: loading ? timeout : nil))
+        let data = try encoder.encode(Request(id: id, method: method, params: params, timeout: loading ? timeout : nil))
         guard data.count <= Socket.limit else { throw YabCoreError.protocolViolation("Request too large") }
         return try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
@@ -351,7 +353,7 @@ public actor YabCoreClient {
         let id = "native:" + original.clientNonce + ":" + String(originalSequence)
         var parameters = params
         if journalStep != nil { parameters["command"] = .string(id) } // SAME real opaque wire/native/WAL command.
-        let data = try JSONEncoder().encode(Request(id: id, method: method, params: parameters))
+        let data = try encoder.encode(Request(id: id, method: method, params: parameters))
         guard data.count <= Socket.limit else { throw YabCoreError.protocolViolation("Request too large") }
         let ticket = socket.prepareTracked(data, request: id) { [weak self] in Task { await self?.originalWriteChanged(id) } }
         guard originalReplyLedger.reserve(id, ticket: ticket, connection: original.clientNonce) else {

@@ -95,15 +95,29 @@ final class MemoryShelf: ObservableObject {
         contextChanges = NotificationCenter.default.publisher(for: ContextPrivacy.changed).receive(on: RunLoop.main).sink { [weak self] _ in self?.reload() }
     }
 
+    /// Each note as last read, by path, with its date then: read again only
+    /// once its date moves.
+    private var lastRead: [String: (changed: Date, note: MemoryNote?)] = [:]
+
     func reload() {
         keepsSyncReview = !ContextPrivacy.shared.syncReview.isEmpty
         var found: [MemoryNote] = []
+        var read: [String: (changed: Date, note: MemoryNote?)] = [:]
         for path in Memory.files() where MemoryKind(path: path) != nil {
             let url = Memory.folder.appendingPathComponent(path)
-            guard let body = try? String(contentsOf: url, encoding: .utf8), Memory.meaningful(body) else { continue }
             let changed = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            found.append(MemoryNote(path: path, title: Self.title(path: path, body: body), changed: changed))
+            let note: MemoryNote?
+            if let last = lastRead[path], last.changed == changed, changed != .distantPast {
+                note = last.note
+            } else if let body = try? String(contentsOf: url, encoding: .utf8), Memory.meaningful(body) {
+                note = MemoryNote(path: path, title: Self.title(path: path, body: body), changed: changed)
+            } else {
+                note = nil
+            }
+            read[path] = (changed, note)
+            if let note { found.append(note) }
         }
+        lastRead = read
         if found != notes { notes = found }
         let epoch = ContextPrivacy.shared.epoch
         DispatchQueue.global(qos: .utility).async {
@@ -140,8 +154,7 @@ final class MemoryShelf: ObservableObject {
         guard epoch.map({ ContextPrivacy.shared.current($0) }) ?? true else { return "This context was cleared. Reopen the note." }
         guard let url = url(path) else { return "This note is gone." }
         guard text.utf8.count <= Memory.fileLimit else { return "Too long to keep: a note holds \(Memory.fileLimit / 1024) KB at most." }
-        let others = Memory.files().filter { $0 != path }
-            .reduce(0) { $0 + ((try? Data(contentsOf: Memory.folder.appendingPathComponent($1)).count) ?? 0) }
+        let others = Memory.files().filter { $0 != path }.reduce(0) { $0 + Memory.size(of: $1) }
         guard others + text.utf8.count <= Memory.totalLimit else { return "Memory is full: forget a note or two first." }
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -304,8 +317,13 @@ struct AgentMemoryPage: View {
             .onAppear { shelf.reload() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shelf.reload() }
             // While Get to Know Me writes, its notes come in as they land.
-            .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-                if setup.knowingNow != nil { shelf.reload() }
+            .task(id: setup.knowingNow != nil) {
+                // Only while it runs: nothing ticks otherwise.
+                guard setup.knowingNow != nil else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { shelf.reload() }
+                }
             }
         MemoryKnowingSection(browser: browser)
         AsideBringer()
@@ -650,8 +668,13 @@ struct MemoryArrival: View {
         }
         .onAppear { shelf.reload() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shelf.reload() }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            if setup.knowingNow != nil { shelf.reload() }
+        .task(id: setup.knowingNow != nil) {
+            // Only while it runs: nothing ticks otherwise.
+            guard setup.knowingNow != nil else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { shelf.reload() }
+            }
         }
     }
 

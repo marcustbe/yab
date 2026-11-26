@@ -31,15 +31,21 @@ struct SettingsItem: Identifiable, Hashable {
     }
 
     func score(_ query: String, bundle: Bundle = .main) -> Double? {
-        SettingsMatch.score(query, title: SettingsWords.text(title, bundle: bundle), words: words + " " + title + " " + page.englishTitle + " " + SettingsWords.text(page.englishTitle, bundle: bundle))
+        prepared(bundle: bundle).score(query)
+    }
+
+    /// Its names as `score` reads them, localized, folded and split.
+    func prepared(bundle: Bundle = .main) -> SettingsMatch.Prepared {
+        SettingsMatch.Prepared(title: SettingsWords.text(title, bundle: bundle), words: words + " " + title + " " + page.englishTitle + " " + SettingsWords.text(page.englishTitle, bundle: bundle))
     }
 
     /// Every row, the shortcuts with the keys they have now, so ⌥⌘Y finds
     /// History once it has been given it.
     @MainActor
     static var all: [SettingsItem] {
-        fixed.filter { $0.id != "engine-default" || EngineRules.available }
-            + Keymap.shared.index.filter { MailExperiment.enabled() || !$0.id.hasPrefix("key:mail") }
+        let mail = MailExperiment.enabled()
+        return fixed.filter { $0.id != "engine-default" || EngineRules.available }
+            + Keymap.shared.index.filter { mail || !$0.id.hasPrefix("key:mail") }
     }
 
     /// Also offered by General in the command field, as a setting destination.
@@ -237,6 +243,8 @@ struct SettingsItem: Identifiable, Hashable {
                      words: "tabs in a sidebar top vertical horizontal left right column side bar layout off"),
         SettingsItem(id: "sidebar-button", page: .appearance, title: "Show sidebar button",
                      words: "hide show sidebar toggle button toolbar narrow reload overflow"),
+        SettingsItem(id: "sidebar-speed", page: .appearance, title: "Sidebar speed",
+                     words: "sidebar column chat slide animation speed fast slow collapse hide show motion"),
         SettingsItem(id: "tab-icons", page: .appearance, title: "Tab icons",
                      words: "letter favicon site icon glyph pinned"),
         SettingsItem(id: "space-dots", page: .appearance, title: "Spaces",
@@ -575,12 +583,13 @@ enum SettingsResult: Hashable {
         guard !query.isEmpty else { return (SettingsPage.sidebar.map(SettingsResult.page), nil) }
 
         var groups: [(page: SettingsPage, score: Double, own: Double?, items: [(SettingsItem, Double)])] = []
-        let all = SettingsItem.all
+        // Grouped once, not filtered again for every page.
+        let byPage = Dictionary(grouping: SettingsItem.all, by: \.page)
+        let prepared = SettingsPrepared.shared(for: bundle)
         for page in SettingsPage.allCases where page.available {
             let own = page.found(query, bundle: bundle)
-            let items = all
-                .filter { $0.page == page }
-                .compactMap { item in item.score(query, bundle: bundle).map { (item, $0) } }
+            let items = (byPage[page] ?? [])
+                .compactMap { item in prepared.of(item).score(query).map { (item, $0) } }
                 .sorted { $0.1 > $1.1 }
             guard own != nil || !items.isEmpty else { continue }
             let score = max(own ?? 0, items.first?.1 ?? 0)
@@ -603,6 +612,38 @@ enum SettingsResult: Hashable {
             }
         }
         return (rows, best?.0)
+    }
+}
+
+/// Each row's `SettingsMatch.Prepared`, made once rather than at every key
+/// of the sidebar's search: localizing, folding and splitting 400 rows was
+/// most of a search. A row whose title or words change (a shortcut given
+/// new keys) is made again.
+@MainActor
+final class SettingsPrepared {
+    private static var bundles: [String: SettingsPrepared] = [:]
+    private let bundle: Bundle
+    private var made: [String: (title: String, words: String, prepared: SettingsMatch.Prepared)] = [:]
+    /// Rows prepared, for tests.
+    private(set) var builds = 0
+
+    private init(bundle: Bundle) { self.bundle = bundle }
+
+    static func shared(for bundle: Bundle) -> SettingsPrepared {
+        if let known = bundles[bundle.bundlePath] { return known }
+        let made = SettingsPrepared(bundle: bundle)
+        bundles[bundle.bundlePath] = made
+        return made
+    }
+
+    func of(_ item: SettingsItem) -> SettingsMatch.Prepared {
+        if let hit = made[item.id], hit.title == item.title, hit.words == item.words { return hit.prepared }
+        let prepared = item.prepared(bundle: bundle)
+        // Rows come and go with shortcuts; never more than a few times the catalog.
+        if made.count > 4000 { made.removeAll(keepingCapacity: true) }
+        made[item.id] = (item.title, item.words, prepared)
+        builds += 1
+        return prepared
     }
 }
 

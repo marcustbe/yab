@@ -91,6 +91,14 @@ enum KeptCookies {
     private static var watched: Set<ObjectIdentifier> = []
     private static var due = false
     private static let observer = KeptCookiesObserver()
+    /// How long after a change the jars are looked at: half a minute, and
+    /// twice as long after each look whose session cookies were the same,
+    /// up to two minutes (analytics change cookies on every page, sign-ins
+    /// rarely). A look that found them changed starts it over.
+    static let quickest: TimeInterval = 30
+    static let slowest: TimeInterval = 120
+    private static var pace = quickest
+    static func paced(_ pace: TimeInterval, moved: Bool) -> TimeInterval { moved ? quickest : min(pace * 2, slowest) }
 
     /// Follows a store that keeps sign-ins (LastingSignIns.keep): what
     /// changes in it reaches the keychain within half a minute.
@@ -100,16 +108,19 @@ enum KeptCookies {
     }
 
     /// Pages change cookies all the time, analytics on every click: one
-    /// look half a minute after the first change, then quiet until the next.
+    /// look `pace` after the first change, then quiet until the next.
     fileprivate static func changed() {
         guard !due else { return }
         due = true
-        let later = Timer(timeInterval: 30, repeats: false) { _ in
+        let later = Timer(timeInterval: pace, repeats: false) { _ in
             MainActor.assumeIsolated {
                 due = false
                 gather { jars, at, whole in
                     // A store that didn't answer would read as signed out.
-                    if whole { keeper.keepLater(jars, at: at) }
+                    guard whole else { return }
+                    keeper.keepLater(jars, at: at) { moved in
+                        DispatchQueue.main.async { MainActor.assumeIsolated { pace = paced(pace, moved: moved) } }
+                    }
                 }
             }
         }
@@ -234,8 +245,13 @@ final class CookieKeeper: @unchecked Sendable {
     }
 
     /// Whole jars, kept on the queue; the caller goes on at once.
-    func keepLater(_ jars: [String: [HTTPCookie]], at: Date) {
-        queue.async { self.keep(Self.session(jars), at: at) }
+    /// `moved`, on the queue: whether the session cookies differed from
+    /// what was last kept.
+    func keepLater(_ jars: [String: [HTTPCookie]], at: Date, moved: (@Sendable (Bool) -> Void)? = nil) {
+        queue.async {
+            let changed = self.keep(Self.session(jars), at: at)
+            moved?(changed)
+        }
     }
 
     /// Whole jars, kept before this returns: the way out.
@@ -257,23 +273,27 @@ final class CookieKeeper: @unchecked Sendable {
 
     /// Into the keychain, or the item gone when there is nothing to keep;
     /// left alone when it already says the same and was written today.
-    /// On the queue.
-    func keep(_ stores: [String: [Cookie]], at: Date) {
+    /// On the queue. Returns whether they differ from what was kept.
+    @discardableResult
+    func keep(_ stores: [String: [Cookie]], at: Date) -> Bool {
         dispatchPrecondition(condition: .onQueue(queue))
-        MainBudget.chunk("cookies.keep") {
+        return MainBudget.chunk("cookies.keep") {
             guard !stores.isEmpty else {
+                let moved = written != nil
                 if written != nil || !known { remove() }
                 written = nil
                 known = true
-                return
+                return moved
             }
-            guard let print = Self.fingerprint(stores) else { return }
-            if print == written, let writtenAt, at.timeIntervalSince(writtenAt) < 24 * 3600 { return }
-            guard let data = try? JSONEncoder().encode(Kept(saved: at, stores: stores)) else { return }
+            guard let print = Self.fingerprint(stores) else { return false }
+            let moved = print != written
+            if !moved, let writtenAt, at.timeIntervalSince(writtenAt) < 24 * 3600 { return false }
+            guard let data = try? JSONEncoder().encode(Kept(saved: at, stores: stores)) else { return moved }
             write(data)
             written = print
             writtenAt = at
             known = true
+            return moved
         }
     }
 

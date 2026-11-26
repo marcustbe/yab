@@ -101,7 +101,12 @@ struct FadingTitle: View, Equatable {
                 // seen, made that three times the work.
                 ZStack {
                     if let open, !Narrow.inkLazy || opened || needed.open {
+                        // Yap: hidden at rest. Kept showing under the name at
+                        // rest, its soft edges stacked with the top one's and
+                        // the letters read heavier on dark glass.
                         Ink(text: text, font: font, look: open).equatable()
+                            .opacity(opened ? 1 : 0)
+                            .animation(nil, value: opened)
                     }
                     let away = opened && open != nil
                     if let busy, !Narrow.inkLazy || slotted || needed.busy {

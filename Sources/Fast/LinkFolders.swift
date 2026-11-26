@@ -28,6 +28,9 @@ enum LinkFolders {
     private static var known: [String: String] = (try? Data(contentsOf: file))
         .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     private static var file: URL { Store.file("link-folder-names.json") }
+    /// The keys oldest first: those from disk, in no order, then each given
+    /// this run. Trimming drops from the front, never a name just made.
+    private static var order: [String] = Array(known.keys)
 
     /// How long a link's title is waited for before asking with what there is.
     static let titleWait: Duration = .seconds(2)
@@ -223,7 +226,13 @@ enum LinkFolders {
 
     private static func remember(_ key: String, _ name: String) {
         known[key] = name
-        if known.count > 400 { known = Dictionary(uniqueKeysWithValues: known.suffix(300).map { ($0.key, $0.value) }) }
+        order.removeAll { $0 == key }
+        order.append(key)
+        if known.count > 400 {
+            let dropped = order.prefix(order.count - 300)
+            order.removeFirst(dropped.count)
+            for old in dropped { known[old] = nil }
+        }
         guard let data = try? JSONEncoder().encode(known) else { return }
         try? data.write(to: file, options: .atomic)
     }

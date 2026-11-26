@@ -704,6 +704,9 @@ final class GeminiRunner {
             for (base, made) in [(home, try files(home: home, settings: settings)), (cwd, ours)] {
                 for (path, data) in made {
                     let file = base.appendingPathComponent(path)
+                    // Already what Yab writes, and not a link: left as it is.
+                    if file.resolvingSymlinksInPath().path == file.path,
+                       (path == Self.settingsPath ? settings : try? Data(contentsOf: file)) == data { continue }
                     if path != Self.settingsPath || data != settings {
                         try data.write(to: file, options: .atomic)
                     }

@@ -304,13 +304,20 @@ final class Socket: @unchecked Sendable {
                 return
             }
             input.append(contentsOf: buffer.prefix(n))
+            // Frames are cut out by offset, and what they took leaves `input`
+            // once per read, not after each frame.
+            var taken = 0
             while let end = nextNewline() {
-                guard input.distance(from: input.startIndex, to: end) <= Self.limit else {
+                guard end - taken <= Self.limit else {
                     finish(YabCoreError.protocolViolation("Incoming message is too large")); return
                 }
-                let data = Data(input[..<end]); input.removeSubrange(...end)
-                scanned = 0
+                let data = input.subdata(in: input.index(input.startIndex, offsetBy: taken)..<input.index(input.startIndex, offsetBy: end))
+                taken = end + 1; scanned = taken
                 deliver(data)
+            }
+            if taken > 0 {
+                input.removeSubrange(input.startIndex..<input.index(input.startIndex, offsetBy: taken))
+                scanned = max(0, scanned - taken)
             }
             if input.count > Self.limit { finish(YabCoreError.protocolViolation("Incoming message is too large")); return }
             if frames.count - frameHead >= Self.readAhead || frameBytes >= Self.readAheadBytes {
@@ -319,7 +326,7 @@ final class Socket: @unchecked Sendable {
         }
     }
     /// The first newline in `input` past what was already looked through.
-    private func nextNewline() -> Data.Index? {
+    private func nextNewline() -> Int? {
         let from = min(scanned, input.count)
         let found: Int? = input.withUnsafeBytes { raw in
             guard let base = raw.baseAddress, raw.count > from,
@@ -327,7 +334,7 @@ final class Socket: @unchecked Sendable {
             return base.distance(to: UnsafeRawPointer(hit))
         }
         guard let found else { scanned = input.count; return nil }
-        return input.index(input.startIndex, offsetBy: found)
+        return found
     }
     private func writeReady() {
         guard fd >= 0 else { return }

@@ -370,6 +370,8 @@ final class Floater {
 
     private var ticker: Timer?
     private var listening: Timer?
+    /// The subtitles timer's ticks, for asking less often until words come.
+    private var listened = 0
     private var captions: Captions?
     /// Turned off here, for a page with no tracks to turn off: its words
     /// are still read, never drawn.
@@ -751,6 +753,13 @@ final class Floater {
                 // Tucked away, the words aren't shown: the page isn't asked
                 // for them five times a second to draw nothing.
                 guard let self, !self.homing, self.blind?.isHidden != false, self.parked == nil else { return }
+                // Turned off with the button already up: nothing to show and
+                // nothing more to learn. Until a page has spoken at all, once
+                // a second; most videos never do.
+                let heard = self.controls?.heard == true
+                if self.wordsOff && heard { return }
+                self.listened += 1
+                if !heard, !self.listened.isMultiple(of: 5) { return }
                 self.onWords? { [weak self] words in
                     guard let self, self.blind?.isHidden != false else { return }
                     // Words seen put the subtitles button up, for a page

@@ -795,7 +795,9 @@ enum Shortcut {
             Item(.smallSpace, "Open a small window in another space", "opens another space", k("o", [.option, .command])),
             Item(.sidebarTabs, "Tabs in a sidebar", "puts the tabs in a sidebar", k("s", [.shift, .command])),
             Item(.column, "Show or hide the sidebar or the tab bar", "shows or hides the sidebar or the tab bar", k("s")),
-            Item(.closeChat, "Show or hide the chat column", "shows or hides the chat", Hotkey("esc", .shift)),
+            // ⌘E: the AI column on the right (fork); ⇧Esc, its key before, still
+            // answers while no other key is chosen (Shortcut.chatEscape).
+            Item(.closeChat, "Show or hide the chat column", "shows or hides the chat", k("e")),
             // Raycast's is ⌃⌘M, which is Mute Call here.
             Item(.moveToProject, "Move the chat in the column to a project", "moves the chat to a project", k("p", [.control, .command])),
             // ⇧⌘B (feedback #160); ⌃⌘B, its
@@ -805,7 +807,7 @@ enum Shortcut {
             // ⇧⌘D, Arc's View › Show Toolbar: the address row over the
             // page, the sidebar kept (feedback #323).
             Item(.addressBar, "Show or hide the address bar", "shows or hides the address bar", k("d", [.shift, .command])),
-            Item(.extensions, "Site controls and extensions", "opens Site Controls", k("e")),
+            Item(.extensions, "Site controls and extensions", "opens Site Controls", k("e", [.shift, .command])),
             Item(.history, "History", "opens History", k("y")),
             Item(.downloads, "Downloads", "opens Downloads", k("j", [.shift, .command])),
             Item(.bookmarks, "Bookmarks", "opens Bookmarks", k("b", [.option, .command])),
@@ -1046,6 +1048,9 @@ enum Shortcut {
     /// F12 for the inspector, the page having it first (github.dev and web IDEs go to a definition on F12);
     /// ⌃⌘B for the bookmarks bar, its key until ⇧⌘B took over (feedback
     /// #160), so the hands that learned it keep it.
+    /// The chat column's key before ⌘E, kept as a second key of its own.
+    static let chatEscape = Hotkey("esc", .shift)
+
     static let also: [Hotkey: Action] = [Hotkey("f12", []): .inspector, Hotkey("b", [.control, .command]): .bookmarksBar]
 
     /// The same for the field's own keys, heard where the field asks
@@ -1079,18 +1084,38 @@ enum Shortcut {
 
     /// Layout-dependent labels still have stable action ids and accept both
     /// names in App Shortcuts after the layout changes.
-    static var titles: [Action: String] {
-        let sidebar = Store.settings.object(forKey: "sidebar") as? Bool
+    static var titles: [Action: String] { titles(sidebar: sidebarLayout) }
+
+    private static var sidebarLayout: Bool {
+        Store.settings.object(forKey: "sidebar") as? Bool
             ?? (Store.settings.string(forKey: "manner") == "side")
-        return titles(sidebar: sidebar)
     }
 
     static func titles(sidebar: Bool) -> [Action: String] {
         var out = fixedTitles
-        out[.closeBefore] = sidebar ? "Close Tabs Above" : "Close Tabs to the Left"
-        out[.closeAfter] = sidebar ? "Close Tabs Below" : "Close Tabs to the Right"
+        out[.closeBefore] = layoutTitle(.closeBefore, sidebar: sidebar)
+        out[.closeAfter] = layoutTitle(.closeAfter, sidebar: sidebar)
         return out
     }
+
+    /// One action's menu title under the current layout, without copying
+    /// the whole table.
+    static func title(_ action: Action) -> String? {
+        if action == .closeBefore || action == .closeAfter { return layoutTitle(action, sidebar: sidebarLayout) }
+        return fixedTitles[action]
+    }
+
+    private static func layoutTitle(_ action: Action, sidebar: Bool) -> String? {
+        switch action {
+        case .closeBefore: return sidebar ? "Close Tabs Above" : "Close Tabs to the Left"
+        case .closeAfter: return sidebar ? "Close Tabs Below" : "Close Tabs to the Right"
+        default: return nil
+        }
+    }
+
+    /// The actions that have a menu title, for asking whether one does
+    /// without reading the layout or copying `titles`.
+    static let menuTitled: Set<Action> = Set(fixedTitles.keys).union([.closeBefore, .closeAfter])
 
     static let titled: [String: Action] = {
         var out = Dictionary(uniqueKeysWithValues: fixedTitles.map { ($1, $0) })
@@ -1589,7 +1614,7 @@ final class Keymap {
         let modifiers = hotkey.flags.intersection([.command, .option, .control])
         if Shortcut.kept(hotkey, from: action) { return false }
         if Shortcut.context(action) == .browser && action != .peekClose
-            && !(action == .closeChat && hotkey == Shortcut.byAction[.closeChat]?.key)
+            && !(action == .closeChat && hotkey == Shortcut.chatEscape)
             && !hotkey.commands { return false }
         if action == .peekClose && modifiers.isEmpty && printable(hotkey.key) { return false }
         if agentOnBrowser.contains(action) && modifiers.isEmpty { return false }
@@ -1609,7 +1634,7 @@ final class Keymap {
         // A mark's key is pressed among words being typed: never one alone.
         if Shortcut.context(action) == .mailWords && modifiers.isEmpty { return false }
         if action == .mailWriteDraft && modifiers.isEmpty && hotkey != Hotkey("space", []) { return false }
-        if Shortcut.titles[action] != nil && hotkey.menu == nil { return false }
+        if Shortcut.menuTitled.contains(action) && hotkey.menu == nil { return false }
         return true
     }
 
@@ -1801,7 +1826,7 @@ final class Keymap {
         }
         let context = owner.map(Shortcut.context) ?? .browser
         if context == .browser, !hotkey.commands,
-           owner != .peekClose && !(owner == .closeChat && hotkey == Shortcut.byAction[.closeChat]?.key) {
+           owner != .peekClose && !(owner == .closeChat && hotkey == Shortcut.chatEscape) {
             return .refused("Browser shortcuts need a modifier so typing still reaches the page.")
         }
         let others = Self.holders(of: hotkey, for: owner, in: current)
@@ -1812,7 +1837,7 @@ final class Keymap {
         // must not make the native menu key available to a browser command.
         // Menu-backed actions here still allow moving their own menu keys.
         if [.browser, .mail, .mailWords].contains(context), owner.flatMap({ current[$0] }) != hotkey,
-           !others.contains(where: { Shortcut.titles[$0] != nil }),
+           !others.contains(where: Shortcut.menuTitled.contains),
            let title = Self.menuHolder(of: hotkey) {
             return .refused("Kept for “\(title)”.")
         }

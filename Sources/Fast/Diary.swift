@@ -78,7 +78,18 @@ final class Diary: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS looks_image ON looks(image);
         CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
           key UNINDEXED, kind UNINDEXED, title, body, tokenize='unicode61 remove_diacritics 2');
+        CREATE TABLE IF NOT EXISTS wordkeys(id INTEGER PRIMARY KEY, key TEXT NOT NULL, kind INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS wordkeys_key ON wordkeys(key, kind);
         """)
+        // Each row of words by its page (`wordkeys`), filled once from a
+        // file that had none.
+        if meta("wordkeys") != "1" {
+            exec("BEGIN")
+            exec("DELETE FROM wordkeys")
+            exec("INSERT INTO wordkeys(id, key, kind) SELECT rowid, key, kind FROM words")
+            setMeta("wordkeys", "1")
+            exec("COMMIT")
+        }
         makeThreads()
     }
 
@@ -197,7 +208,9 @@ final class Diary: @unchecked Sendable {
             guard self.db != nil else { DispatchQueue.main.async { done(false) }; return }
             self.exec("DELETE FROM visits WHERE key LIKE 'omnibox-bench.invalid/%'")
             self.exec("DELETE FROM pages WHERE host = 'omnibox-bench.invalid'")
-            self.exec("DELETE FROM words WHERE key LIKE 'omnibox-bench.invalid/%'")
+            for key in self.strings("SELECT DISTINCT key FROM wordkeys WHERE key LIKE 'omnibox-bench.invalid/%'", []) {
+                self.dropWords(key)
+            }
             self.absorbNow(traces)
             DispatchQueue.main.async { done(true) }
         }
@@ -215,6 +228,14 @@ final class Diary: @unchecked Sendable {
 
     func closed(_ tab: UUID) {
         queue.async { self.lasts[tab] = nil }
+        // The page side's notes on the tab go with it: kept by tab, they grew
+        // with every tab ever opened.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                DiaryPage.noted[tab] = nil
+                DiaryPage.counted[tab] = nil
+            }
+        }
     }
 
     /// When each of these pages was last seen, for a list that says so,
@@ -249,7 +270,7 @@ final class Diary: @unchecked Sendable {
                 self.run("UPDATE pages SET count = count - 1 WHERE key = ?", [last.key])
                 self.run("DELETE FROM pages WHERE key = ? AND count <= 0", [last.key])
                 if self.int("SELECT 1 FROM pages WHERE key = ?", [last.key]) == nil {
-                    self.run("DELETE FROM words WHERE key = ?", [last.key])
+                    self.dropWords(last.key)
                 }
             } else if let last = self.lasts[tab], last.key == key, now.timeIntervalSince(last.at) < 10 * 60 {
                 // The same page again, a reload, a hash change: one visit.
@@ -286,7 +307,8 @@ final class Diary: @unchecked Sendable {
         queue.async {
             guard self.db != nil else { return }
             let key = Diary.key(url)
-            guard self.int("SELECT 1 FROM pages WHERE key = ?", [key]) != nil else { return }
+            // No page, or the name it has already: nothing to write.
+            guard let had = self.string("SELECT title FROM pages WHERE key = ?", [key]), had != title else { return }
             self.run("UPDATE pages SET title = ? WHERE key = ?", [title, key])
             self.name(key, title: title, url: url)
         }
@@ -294,8 +316,37 @@ final class Diary: @unchecked Sendable {
 
     /// The page's name and address, searchable from the first visit.
     private func name(_ key: String, title: String, url: URL) {
-        run("DELETE FROM words WHERE key = ? AND kind = 0", [key])
-        run("INSERT INTO words(key, kind, title, body) VALUES(?, 0, ?, ?)", [key, title, Address.pretty(url)])
+        dropWords(key, kind: 0)
+        addWords(key, kind: 0, title: title, body: Address.pretty(url))
+    }
+
+    /// A row of words for a page, kept in `wordkeys` by its page too: words
+    /// can't look up a page's rows by its key (an FTS5 column), and every
+    /// visit and title change read the whole table for them.
+    func addWords(_ key: String, kind: Int64, title: String, body: String) {
+        run("INSERT INTO words(key, kind, title, body) VALUES(?, ?, ?, ?)", [key, kind, title, body])
+        run("INSERT INTO wordkeys(id, key, kind) VALUES(?, ?, ?)", [sqlite3_last_insert_rowid(db), key, kind])
+    }
+
+    /// A page's rows of words, of one kind or all, by their row ids.
+    func dropWords(_ key: String, kind: Int64? = nil) {
+        let rows = kind.map { query("SELECT id FROM wordkeys WHERE key = ? AND kind = ?", [key, $0]) }
+            ?? query("SELECT id FROM wordkeys WHERE key = ?", [key])
+        guard !rows.isEmpty else { return }
+        for row in rows {
+            if let id = row.first as? Int64 { run("DELETE FROM words WHERE rowid = ?", [id]) }
+        }
+        if let kind {
+            run("DELETE FROM wordkeys WHERE key = ? AND kind = ?", [key, kind])
+        } else {
+            run("DELETE FROM wordkeys WHERE key = ?", [key])
+        }
+    }
+
+    /// A page's rows of words, in the order they were written: key, kind,
+    /// title, body.
+    func wordRows(_ key: String) -> [[Any?]] {
+        query("SELECT w.key, w.kind, w.title, w.body FROM wordkeys k CROSS JOIN words w ON w.rowid = k.id WHERE k.key = ? ORDER BY k.id", [key]).map(\.values)
     }
 
     /// Whether the words on this page are worth reading again now. A page
@@ -315,9 +366,9 @@ final class Diary: @unchecked Sendable {
         queue.async {
             guard self.db != nil, self.int("SELECT 1 FROM pages WHERE key = ?", [key]) != nil else { return }
             self.exec("BEGIN")
-            self.run("DELETE FROM words WHERE key = ? AND kind = 1", [key])
+            self.dropWords(key, kind: 1)
             for body in Diary.passages(of: text) {
-                self.run("INSERT INTO words(key, kind, title, body) VALUES(?, 1, '', ?)", [key, body])
+                self.addWords(key, kind: 1, title: "", body: body)
             }
             self.run("UPDATE pages SET read = ? WHERE key = ?", [Date().timeIntervalSince1970, key])
             self.exec("COMMIT")
@@ -438,7 +489,7 @@ final class Diary: @unchecked Sendable {
                     taken.visits += self.query("SELECT id, key, at, space, quiet, thread FROM visits WHERE key = ?", [key]).map(\.values)
                     taken.acts += self.query("SELECT key, at, kind, words FROM acts WHERE key = ?", [key]).map(\.values)
                     taken.looks += self.query("SELECT key, image FROM looks WHERE key = ?", [key]).map(\.values)
-                    taken.words += self.query("SELECT key, kind, title, body FROM words WHERE key = ?", [key]).map(\.values)
+                    taken.words += self.wordRows(key)
                     for file in [Diary.shot(key), Diary.og(key)] {
                         if let data = try? Data(contentsOf: file) { taken.files.append((file, data)) }
                     }
@@ -475,7 +526,10 @@ final class Diary: @unchecked Sendable {
                 self.run("INSERT INTO acts(key, at, kind, words) VALUES(?, ?, ?, ?)", args(row))
             }
             for row in taken.looks { self.run("INSERT OR REPLACE INTO looks(key, image) VALUES(?, ?)", args(row)) }
-            for row in taken.words where !had.contains((row.first ?? nil) as? String ?? "") { self.run("INSERT INTO words(key, kind, title, body) VALUES(?, ?, ?, ?)", args(row)) }
+            for row in taken.words where !had.contains((row.first ?? nil) as? String ?? "") {
+                guard row.count == 4, let key = row[0] as? String else { continue }
+                self.addWords(key, kind: (row[1] as? Int64) ?? 0, title: row[2] as? String ?? "", body: row[3] as? String ?? "")
+            }
             self.exec("COMMIT")
             for (file, data) in taken.files where !FileManager.default.fileExists(atPath: file.path) {
                 try? data.write(to: file, options: .atomic)
@@ -516,7 +570,7 @@ final class Diary: @unchecked Sendable {
                 }
                 self.run("UPDATE pages SET last = ?, count = MAX(1, count - ?) WHERE key = ?", [before, row[1] as? Int64 ?? 0, key])
                 if (self.double("SELECT read FROM pages WHERE key = ?", [key]) ?? 0) >= at {
-                    self.run("DELETE FROM words WHERE key = ? AND kind = 1", [key])
+                    self.dropWords(key, kind: 1)
                     self.run("UPDATE pages SET read = NULL WHERE key = ?", [key])
                 }
                 for file in [Diary.shot(key), Diary.og(key)] {
@@ -536,7 +590,7 @@ final class Diary: @unchecked Sendable {
         queue.async {
             // Deleted means gone from the file too, freed pages and the log.
             self.exec("PRAGMA secure_delete=ON")
-            self.exec("DELETE FROM visits; DELETE FROM pages; DELETE FROM words; DELETE FROM looks; DELETE FROM threads; DELETE FROM acts;")
+            self.exec("DELETE FROM visits; DELETE FROM pages; DELETE FROM words; DELETE FROM wordkeys; DELETE FROM looks; DELETE FROM threads; DELETE FROM acts;")
             self.exec("PRAGMA wal_checkpoint(TRUNCATE)")
             self.exec("PRAGMA secure_delete=OFF")
             self.lasts.removeAll()
@@ -549,7 +603,7 @@ final class Diary: @unchecked Sendable {
         exec("BEGIN")
         for key in keys {
             run("DELETE FROM acts WHERE key = ?", [key])
-            run("DELETE FROM words WHERE key = ?", [key])
+            dropWords(key)
             run("DELETE FROM visits WHERE key = ?", [key])
             run("DELETE FROM pages WHERE key = ?", [key])
             run("DELETE FROM looks WHERE key = ?", [key])

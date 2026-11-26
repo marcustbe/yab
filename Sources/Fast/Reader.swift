@@ -37,7 +37,12 @@ enum Reader {
     static let readable = script + "window.__yabReader.readable();"
     /// X mounts its article after navigation has finished. These are async
     /// function bodies for WebKit, with a bounded wait for that document.
-    static let readableWhenReady = script + "return await window.__yabReader.ready() && window.__yabReader.readable();"
+    static let readableWhenReady = script + askReadable
+    /// The same question without the library, answering "missing" for a
+    /// document that hasn't got it yet: asked first, so the 31 KB crosses
+    /// only once per document.
+    static let readableIfLoaded = "if (!window.__yabReader) return 'missing'; " + askReadable
+    private static let askReadable = "return await window.__yabReader.ready() && window.__yabReader.readable();"
     static let enterWhenReady = script + "return await window.__yabReader.ready() ? window.__yabReader.enter() : 'none';"
     /// Whether this document is showing the reader: a page brought back from
     /// the back-forward cache can still be.

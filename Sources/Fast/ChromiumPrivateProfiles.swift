@@ -68,6 +68,17 @@ enum ChromiumPrivateProfiles {
     /// as that space profile's off-the-record side, the space opened first,
     /// when this helper can (nativeHooks "privateExtensions"); else alone.
     static func open(_ profile: String, privateMode: Bool, core: YabCoreClient) async throws {
+        // Open already in this helper: every new tab asked again, a round trip before its page.
+        if openedOn !== core { openedOn = core; opened = [] }
+        if opened.contains(profile) { return }
+        try await openNow(profile, privateMode: privateMode, core: core)
+        if openedOn === core { opened.insert(profile) }
+    }
+    /// The profiles `openedOn` opened through here, until one is retired.
+    private static weak var openedOn: YabCoreClient?
+    private static var opened: Set<String> = []
+
+    private static func openNow(_ profile: String, privateMode: Bool, core: YabCoreClient) async throws {
         // A bool, or 1 from a helper that boxed the macro as a number.
         let advertised = await core.nativeHooks["privateExtensions"]
         let capable = advertised == .bool(true) || advertised == .number(1)
@@ -113,6 +124,7 @@ enum ChromiumPrivateProfiles {
         stores.removeObject(forKey: tab.pageStore)
         spaces[value.profile] = nil
         sided.remove(value.profile)
+        opened.remove(value.profile)
         lastOpen[value.profile] = nil
         ChromiumDRMCookies.retirePrivate(value.profile)
         ChromiumDRMExtensionSession.retirePrivate(value.profile)

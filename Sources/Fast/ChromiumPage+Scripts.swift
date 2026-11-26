@@ -179,8 +179,18 @@ final class ChromiumScripts {
         if dark { relays[Self.world(DarkPages.pageWorld)] = .array([.string(DarkRelay.name)]) }
         if replayProbe { relays[probeWorld] = .array([.string("yabReplayProbe")]) }
         for (world, names) in addons.relays { relays[world] = .array(names.map(JSONValue.string)) }
+        // Relays only a plain receiver hears: the page's bridge resolves them
+        // itself and the app sends no reply (see receive).
+        var quiet: [String: JSONValue] = [agent: .array([.string(FrameRelay.name)])]
+        if let owner = self.tab {
+            quiet[Self.world(.yab)] = .array(Self.featureRelays.filter { name in
+                name == "yabPageTip" || (name != EyeDropperRelay.name && owner.chromiumScriptReplying(name) == nil
+                                         && owner.chromiumScriptReceiver(name) != nil)
+            }.map(JSONValue.string))
+        }
+        let cut = LinkGap.cut("relays")
         _ = try await core.request("scripts.install", params: ["tab": .string(tab), "scripts": .array(definitions),
-            "relays": .object(LinkGap.cut("relays") ? [:] : relays), "immediately": .bool(currentDocument)])
+            "relays": .object(cut ? [:] : relays), "quiet": .object(cut ? [:] : quiet), "immediately": .bool(currentDocument)])
         installed = registrations
         installedVeils = hidden
         installedYouTubePolicy = youtube
@@ -296,7 +306,7 @@ final class ChromiumScripts {
                                                     w: body["w"].number ?? 0, h: body["h"].number ?? 0))
             }
         } else if world == Self.world(DarkPages.pageWorld), name == DarkRelay.name, let owner = self.tab,
-                  let object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(body), options: [.fragmentsAllowed]) {
+                  let object = Optional(body.foundation) {
             owner.darkState.relay.tab = owner
             guard let request = event.params["request"]?.string, let context = event.params["frame"]?["token"].string else { return }
             owner.darkState.relay.receive(PageScriptMessage(body: object, frame: frame, sourceView: page)) { [weak self] value, error in
@@ -310,7 +320,7 @@ final class ChromiumScripts {
         } else if world == Self.world(.yab), name == "yabPageTip" {
             page.receiveTooltip(body["words"].string ?? "")
         } else if let route = addons.routes[world], let owner = self.tab,
-                  let object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(body), options: [.fragmentsAllowed]) {
+                  let object = Optional(body.foundation) {
             guard let request = event.params["request"]?.string, let context = event.params["frame"]?["token"].string else { return }
             route(PageScriptMessage(body: object, frame: frame, sourceView: page), owner) { [weak self] value, error in
                 self?.reply(tab: tab, context: context, request: request, value: value, error: error)
@@ -318,22 +328,26 @@ final class ChromiumScripts {
             return
         } else if world == Self.world(.yab), name == EyeDropperRelay.name,
                   let request = event.params["request"]?.string, let context = event.params["frame"]?["token"].string,
-                  let object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(body), options: [.fragmentsAllowed]) {
+                  let object = Optional(body.foundation) {
             EyeDropperRelay.shared.heard(object, page: page) { [weak self] value, error in
                 self?.reply(tab: tab, context: context, request: request, value: value, error: error)
             }
             return
         } else if world == Self.world(.yab), let replying = self.tab?.chromiumScriptReplying(name),
-                  let object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(body), options: [.fragmentsAllowed]) {
+                  let object = Optional(body.foundation) {
             guard let request = event.params["request"]?.string, let context = event.params["frame"]?["token"].string else { return }
             replying.receive(PageScriptMessage(body: object, frame: frame, sourceView: page)) { [weak self] value, error in
                 self?.reply(tab: tab, context: context, request: request, value: value, error: error)
             }
             return
         } else if world == Self.world(.yab), let receiver = self.tab?.chromiumScriptReceiver(name),
-                  let object = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(body), options: [.fragmentsAllowed]) {
+                  let object = Optional(body.foundation) {
             receiver.receive(PageScriptMessage(body: object, frame: frame, sourceView: page))
-        } else { return }
+        }
+        // Resolved in the page already (a quiet relay). Anything else is
+        // answered, routed or not: an unanswered one held its page's promise
+        // for 20 s, and 128 of them refused every relay on the page.
+        if event.params["answered"] == .bool(true) { return }
         guard let request = event.params["request"]?.string, let context = event.params["frame"]?["token"].string else { return }
         Task {
             guard let (core, current) = try? await page.endpoint(), current == tab else { return }

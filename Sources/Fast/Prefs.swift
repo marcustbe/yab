@@ -37,7 +37,10 @@ enum Density: String, CaseIterable, Identifiable {
     /// row but a strip, 58 from the middle of the row over it to New Tab's
     /// where rows step 41 (measured at 2x on 2026-10-20), so 12 of its own
     /// and the gap; compact the same share of its row.
-    var line: CGFloat { self == .compact ? 9 : 12 }
+    /// Yap draws no line (KeptViews): its strip shrinks to a sliver, so
+    /// the plate and today's first tab stand a row's gap apart, not 12
+    /// more (Yap, 2026-11-25).
+    var line: CGFloat { self == .compact ? 2 : 3 }
     /// The stroke's top in that strip: 10 under the row over it, 12 over
     /// New Tab, as Arc draws it.
     var lineDrop: CGFloat { self == .compact ? 3 : 5 }
@@ -97,7 +100,11 @@ struct RowPlate: Equatable {
         ground = height
         inset = (height / 6).rounded(.down)
         side = height - 2 * inset
-        radius = max(0, Density.current.radius - inset)
+        // The row's own shape, scaled down to the square: a concentric
+        // corner (the row's less the inset) came out at 4 on a 24 square
+        // that stands 11 from the row's end, not 6, and read as a
+        // different, squarer shape than the row's 10 on 36.
+        radius = (Density.current.radius * side / height).rounded()
         cross = side / 2 + 4
     }
 
@@ -342,6 +349,13 @@ final class Preferences: ObservableObject, Relaying {
     var backdropTransparency: Double {
         willSet { relay.send(\.backdropTransparency, newValue) }
         didSet { if !projectingSpacePaint { store.set(BackdropTransparency.clamp(backdropTransparency), forKey: "backdrop.transparency") } }
+    }
+    /// How much the desktop behind a see-through window is blurred, in
+    /// points, 0 to 200, as Ghost's Background blur; below 0, the system's
+    /// own material (Yap).
+    var backdropBlur: Double {
+        willSet { relay.send(\.backdropBlur, newValue) }
+        didSet { store.set(backdropBlur, forKey: "backdrop.blur") }
     }
     var backdropColor: NSColor {
         willSet { relay.send(\.backdropColor, newValue) }
@@ -1119,6 +1133,7 @@ final class Preferences: ObservableObject, Relaying {
         backdrop = mode
         swatch = painted
         backdropTransparency = BackdropTransparency.clamp(store.double(forKey: "backdrop.transparency"))
+        backdropBlur = store.object(forKey: "backdrop.blur") == nil ? -1 : store.double(forKey: "backdrop.blur")
         backdropColor = store.string(forKey: "backdrop.color").flatMap(NSColor.init(hex:))
             ?? NSColor(hex: "E3E3E5")!
         grain = store.object(forKey: "backdrop.grain.amount") as? Double

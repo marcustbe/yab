@@ -24,7 +24,7 @@ extension SyncCenter {
         let account = client.seal.account
         let device = Self.deviceID
         let phones = devices
-        for record in journal.all(TaskRecords.requestCollection) where record.alive() {
+        for record in journal.living(TaskRecords.requestCollection) {
             guard let body = record["body"]?.string,
                   let peek = try? JSONDecoder().decode(TaskRecords.Request.self, from: Data(body.utf8)), peek.mac == device,
                   let request = try? TaskRecords.Request.read(record, account: account, phone: peek.phone, mac: device),

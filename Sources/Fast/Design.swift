@@ -499,7 +499,7 @@ enum Metrics {
     /// (73) less that padding, plus a sliver of air, not the full breathing
     /// room a tab row gets, because the sidebar's minimum width doesn't have
     /// it to give.
-    static let sideLights: CGFloat = 66
+    static let sideLights: CGFloat = 72
     /// The band left at the top when there is no strip: just enough for the
     /// traffic lights to sit in, and nothing else.
     static let bare: CGFloat = 34
@@ -525,7 +525,7 @@ enum Metrics {
     /// edge between 164 and 500 under the hand, read off its pan handler
     /// (evals/side-width/arc_min.py).
     static let side: CGFloat = 228
-    static let sideMin: CGFloat = 164
+    static let sideMin: CGFloat = 170
     static let sideMax: CGFloat = 475
     /// How far past its narrowest the column's edge has to be pulled before
     /// the column lets go and shuts, and how far out of the window's left

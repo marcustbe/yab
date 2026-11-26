@@ -128,7 +128,9 @@ final class MailLabels: ObservableObject {
     private init() {
         bag = MailCenter.shared.$changed.dropFirst()
             .debounce(for: .milliseconds(120), scheduler: RunLoop.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reload() } }
+            // Read again as mail's space comes back (`came`), not at every
+            // change while it is away.
+            .sink { [weak self] _ in MainActor.assumeIsolated { if !MailDesk.shared.away { self?.reload() } } }
         // Read once made, after the view that asked for it is drawn.
         DispatchQueue.main.async { [weak self] in self?.reload() }
     }

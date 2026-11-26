@@ -73,8 +73,30 @@ final class Userscripts: ObservableObject {
     /// so its calls carry this.
     private let token = UUID().uuidString
     private var made: [String: (key: String, script: WKUserScript)] = [:]
-    private var everMade: Set<ObjectIdentifier> = []
-    private var everMadeScripts: [WKUserScript] = []
+    /// Every WKUserScript of ours still alive, to tell them from the other
+    /// scripts in a controller. Held weakly: a strong list kept every one
+    /// ever made, a new one per GM_setValue, for the life of the app.
+    private let ours = NSHashTable<WKUserScript>.weakObjects()
+    /// A Chromium tab's registrations for a script, as `made` for WebKit.
+    private var chromiumMade: [String: (key: String, made: [PageScriptRegistration])] = [:]
+    /// What a script is, read once a version (`traits`).
+    private struct Traits {
+        let script: Userscript
+        let inPage: Bool
+        let readsValues: Bool
+        let revision: String
+    }
+    private var traitsKept: [String: Traits] = [:]
+    /// GM_setValue's files, written a beat later, off the main thread.
+    private var pendingValues: [URL: Data] = [:]
+    private var pendingWrite: DispatchWorkItem?
+    private let valueWriter = DispatchQueue(label: "yab.userscripts.values", qos: .utility)
+    private var quitWatch: NSObjectProtocol?
+    /// The tab the last GM call came from, kept: each call looked through
+    /// every tab of every window.
+    private weak var foundWeb: WKWebView?
+    private weak var foundTab: Tab?
+    private weak var foundBrowser: Browser?
     private var handlers = NSMapTable<WKUserContentController, NSMutableSet>.weakToStrongObjects()
     private var values: [String: [String: Any]] = [:]
     private var valueTurns: [String: Int] = [:]
@@ -83,6 +105,9 @@ final class Userscripts: ObservableObject {
     init(root: URL = Store.file("userscripts")) {
         self.root = root
         reload()
+        quitWatch = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.writeValuesNow() }
+        }
         Task { [weak self] in await self?.watchUpdates() }
     }
 
@@ -375,6 +400,7 @@ final class Userscripts: ObservableObject {
         try write(script, to: folder)
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("pending"))
         if let seed {
+            writeValuesNow()
             // Moved from another manager's storage, read off its page: an
             // IndexedDB Date or a NaN would raise in JSONSerialization here
             // and on every page the script runs on after (SafeJSON).
@@ -392,6 +418,7 @@ final class Userscripts: ObservableObject {
         try save(changed)
         scripts[id] = script
         made = made.filter { !$0.key.hasPrefix(id + "/") }
+        chromiumMade = chromiumMade.filter { !$0.key.hasPrefix(id + "/") }
         return record
     }
 
@@ -414,9 +441,11 @@ final class Userscripts: ObservableObject {
                 var changed = records; changed[at].profiles = profiles
                 changed[at].enabled = profiles.enabled.values.contains(true)
                 do { try save(changed) } catch { trouble = error.localizedDescription; return }
+                writeValuesNow()
                 try? FileManager.default.removeItem(at: valuesFile(id, in: signIn))
                 values[cacheKey(id, in: signIn)] = nil
                 made[cacheKey(id, in: signIn)] = nil
+                chromiumMade[cacheKey(id, in: signIn)] = nil
                 valueTurns[cacheKey(id, in: signIn)] = nil
                 refreshTabs(reloading: id, profile: AddonProfiles.key(signIn))
                 return
@@ -425,8 +454,10 @@ final class Userscripts: ObservableObject {
         let script = scripts[id]
         do {
             try save(records.filter { $0.id != id })
+            writeValuesNow()
             try? FileManager.default.removeItem(at: folder(id))
             scripts[id] = nil; values = values.filter { !$0.key.hasPrefix(id + "/") }; made = made.filter { !$0.key.hasPrefix(id + "/") }
+            chromiumMade = chromiumMade.filter { !$0.key.hasPrefix(id + "/") }; traitsKept[id] = nil
         } catch { trouble = error.localizedDescription; return }
         for tab in allTabs where AddonProfiles.of(tab) == signIn && script.map({ s in tab.address.map(s.matches) == true }) == true { tab.reloadForChange(.userscript) }
         refreshTabs()
@@ -551,23 +582,70 @@ final class Userscripts: ObservableObject {
     }
     func values(of id: String, in signIn: UUID? = nil) -> [String: Any] { storedValues(id, in: signIn) }
 
+    /// A script that saves on every scroll or page wrote its whole values
+    /// file each time, on the main thread. Its values are in memory at
+    /// once (`values`); the file follows half a second after the last
+    /// save, written off the main thread, and before Yab quits or the
+    /// script's files are changed or removed.
+    private func writeValues(_ data: Data, to file: URL) {
+        pendingValues[file] = data
+        guard pendingWrite == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let due = self.pendingValues
+                self.pendingValues = [:]
+                self.pendingWrite = nil
+                self.valueWriter.async { Self.writeFiles(due) }
+            }
+        }
+        pendingWrite = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    /// Every values file waiting, written now, and any write under way done.
+    private func writeValuesNow() {
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        let due = pendingValues
+        pendingValues = [:]
+        valueWriter.sync { Self.writeFiles(due) }
+    }
+
+    private nonisolated static func writeFiles(_ due: [URL: Data]) {
+        for (file, data) in due { try? data.write(to: file, options: .atomic) }
+    }
+
     private static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev" }
 
     func source(_ script: Userscript, id: String, inPage: Bool, signIn: UUID? = nil) -> String {
-        UserscriptRuntime.source(script, id: id, values: script.storesValues || script.uses("GM_getValue") || script.uses("GM.getValue") ? storedValues(id, in: signIn) : [:],
+        UserscriptRuntime.source(script, id: id, values: traits(script, id: id).readsValues ? storedValues(id, in: signIn) : [:],
                                  inPage: inPage, token: token, appVersion: Self.appVersion)
     }
 
+    /// Where it runs, whether it reads its values and its revision: regex
+    /// scans and a SHA-256 of the whole source, asked on every navigation.
+    /// Kept by id while the script is the same one (its text shared, so
+    /// the comparison is quick).
+    private func traits(_ script: Userscript, id: String) -> Traits {
+        if let kept = traitsKept[id], kept.script == script { return kept }
+        let made = Traits(script: script, inPage: script.inPage,
+                          readsValues: script.storesValues || script.uses("GM_getValue") || script.uses("GM.getValue"),
+                          revision: Self.revision(script))
+        traitsKept[id] = made
+        return made
+    }
+
     private func userScript(_ script: Userscript, id: String, signIn: UUID?) -> WKUserScript {
-        let inPage = script.inPage
+        let traits = traits(script, id: id)
+        let inPage = traits.inPage
         let cache = cacheKey(id, in: signIn)
-        let key = Self.revision(script) + ":\(valueTurns[cache] ?? 0)"
+        let key = traits.revision + ":\(valueTurns[cache] ?? 0)"
         if let made = made[cache], made.key == key { return made.script }
         let time: WKUserScriptInjectionTime = script.runAt == "document-start" ? .atDocumentStart : .atDocumentEnd
         let made = WKUserScript(source: source(script, id: id, inPage: inPage, signIn: signIn), injectionTime: time, forMainFrameOnly: script.noframes, in: world(id, inPage: inPage))
         self.made[cache] = (key, made)
-        everMade.insert(ObjectIdentifier(made))
-        everMadeScripts.append(made)
+        ours.add(made)
         return made
     }
 
@@ -580,18 +658,18 @@ final class Userscripts: ObservableObject {
             let trial = offers[tab.id].flatMap { $0.tried ? $0.script : nil }
             for record in records(in: AddonProfiles.of(tab)) where record.enabled && record.id != trial?.id {
                 guard let script = scripts[record.id], script.mayRun(on: host) else { continue }
-                wanted.append((record.id, script.inPage, userScript(script, id: record.id, signIn: AddonProfiles.of(tab))))
+                wanted.append((record.id, traits(script, id: record.id).inPage, userScript(script, id: record.id, signIn: AddonProfiles.of(tab))))
             }
-            if let trial { wanted.append((trial.id, trial.inPage, userScript(trial, id: trial.id, signIn: AddonProfiles.of(tab)))) }
+            if let trial { wanted.append((trial.id, traits(trial, id: trial.id).inPage, userScript(trial, id: trial.id, signIn: AddonProfiles.of(tab)))) }
         }
         // A new document: the old one's commands are gone with it.
         if document, commands[tab.id] != nil { commands[tab.id] = nil }
         relay(controller, wanted.map { ($0.0, $0.1) })
         let scripts = controller.userScripts.map { $0 }
-        let have = scripts.filter { everMade.contains(ObjectIdentifier($0)) }
+        let have = scripts.filter { ours.contains($0) }
         guard have.map(ObjectIdentifier.init) != wanted.map({ ObjectIdentifier($0.2) }) else { return }
         if !have.isEmpty {
-            let others = scripts.filter { !everMade.contains(ObjectIdentifier($0)) }
+            let others = scripts.filter { !ours.contains($0) }
             controller.removeAllUserScripts()
             let kept = Set(controller.userScripts.map(ObjectIdentifier.init))
             for script in others where !kept.contains(ObjectIdentifier(script)) { controller.addUserScript(script) }
@@ -624,16 +702,26 @@ final class Userscripts: ObservableObject {
         if let trial { chosen.append(trial) }
         var made: [PageScriptRegistration] = []
         var relays: [(id: String, inPage: Bool)] = []
+        let signIn = AddonProfiles.of(tab)
         for script in chosen {
-            let id = script.id, inPage = script.inPage
+            let id = script.id, traits = traits(script, id: id), inPage = traits.inPage
             relays.append((id, inPage))
+            // Built again only for a new version or new values: each
+            // prepare rebuilt every script's whole source, its requires
+            // and its values as JSON, to find nothing changed.
+            let cache = cacheKey(id, in: signIn)
+            let key = traits.revision + ":\(valueTurns[cache] ?? 0)"
+            if let kept = chromiumMade[cache], kept.key == key { made += kept.made; continue }
+            var mine: [PageScriptRegistration] = []
             let atEnd = script.runAt != "document-start"
             if inPage {
-                made.append(PageScriptRegistration(source: UserscriptRuntime.bridge(id, token: token), world: pageWorld(id, inPage: false), atEnd: false, mainOnly: script.noframes))
+                mine.append(PageScriptRegistration(source: UserscriptRuntime.bridge(id, token: token), world: pageWorld(id, inPage: false), atEnd: false, mainOnly: script.noframes))
             }
-            let source = UserscriptRuntime.source(script, id: id, values: script.storesValues || script.uses("GM_getValue") || script.uses("GM.getValue") ? storedValues(id, in: AddonProfiles.of(tab)) : [:],
+            let source = UserscriptRuntime.source(script, id: id, values: traits.readsValues ? storedValues(id, in: signIn) : [:],
                                                   inPage: inPage, token: token, appVersion: Self.appVersion, piped: inPage)
-            made.append(PageScriptRegistration(source: source, world: pageWorld(id, inPage: inPage), atEnd: atEnd, mainOnly: script.noframes))
+            mine.append(PageScriptRegistration(source: source, world: pageWorld(id, inPage: inPage), atEnd: atEnd, mainOnly: script.noframes))
+            chromiumMade[cache] = (key, mine)
+            made += mine
         }
         return (made, relays)
     }
@@ -653,7 +741,13 @@ final class Userscripts: ObservableObject {
         }
     }
     private func owner(of tab: Tab) -> Browser? {
-        (BrowserWindows.shared.browsers + [Agents.shared.browser].compactMap { $0 }).first { ($0.tabs + $0.parkedTabs).contains { $0 === tab } }
+        if foundTab === tab, let browser = foundBrowser, Self.holds(browser, tab) { return browser }
+        let browser = (BrowserWindows.shared.browsers + [Agents.shared.browser].compactMap { $0 }).first { Self.holds($0, tab) }
+        if let browser { foundWeb = nil; foundTab = tab; foundBrowser = browser }
+        return browser
+    }
+    private static func holds(_ browser: Browser, _ tab: Tab) -> Bool {
+        browser.tabs.contains { $0 === tab } || browser.parkedTabs.contains { $0 === tab }
     }
 
     /// One handler per script's world; in the page's world, one per script.
@@ -692,6 +786,12 @@ final class Userscripts: ObservableObject {
     }
     fileprivate func tab(of web: WKWebView?) -> (Tab, Browser)? {
         guard let web else { return nil }
+        if foundWeb === web, let tab = foundTab, let browser = foundBrowser,
+           tab.webKitOnly("WebKit userscript runtime", build: false) === web, Self.holds(browser, tab) { return (tab, browser) }
+        if let found = scanTabs(for: web) { foundWeb = web; foundTab = found.0; foundBrowser = found.1; return found }
+        return nil
+    }
+    private func scanTabs(for web: WKWebView) -> (Tab, Browser)? {
         for browser in BrowserWindows.shared.browsers + [Agents.shared.browser].compactMap({ $0 }) {
             if let tab = (browser.tabs + browser.parkedTabs).first(where: { $0.webKitOnly("WebKit userscript runtime", build: false) === web }) { return (tab, browser) }
         }
@@ -750,10 +850,11 @@ final class Userscripts: ObservableObject {
             valueTurns[keyInProfile, default: 0] += 1
             let file = valuesFile(id, in: signIn)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: file, options: .atomic)
+            writeValues(data, to: file)
             // Other tabs running it hear the change (GM_addValueChangeListener, remote).
             let call = "window.__yabUserscripts && window.__yabUserscripts[\(BoostScript.json(id))] && window.__yabUserscripts[\(BoostScript.json(id))].changed(\(BoostScript.json(key)), \(BoostScript.json(args["value"] ?? NSNull())), \(removed))"
-            for other in allTabs where AddonProfiles.of(other) == signIn && isEnabled(id, in: signIn) && other !== tab && other.address.map(script.matches) == true {
+            let enabled = isEnabled(id, in: signIn)
+            for other in allTabs where enabled && other !== tab && AddonProfiles.of(other) == signIn && other.address.map(script.matches) == true {
                 other.builtPage?.run(call, in: pageWorld(id, inPage: script.inPage), gesture: false) { _ in }
             }
             return true

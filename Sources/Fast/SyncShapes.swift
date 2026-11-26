@@ -115,14 +115,15 @@ enum SyncShapes {
         // An older Yab's record of a server's page, keyed without its port,
         // was never in these files: it goes when the place it is of, which
         // they held under the key with the port, leaves them.
-        let held = journal.shown(visit)
-        let olderOf: (SyncKit.Record) -> Bool = { record in
+        // What the files last showed is the reconcile's own (`orphanedShown`),
+        // not read a second time.
+        let olderOf: (SyncKit.Record, Collection) -> Bool = { record, held in
             guard let place = SyncVisit.key(of: record), place != record.id else { return false }
             return held[place] != nil && now[place] == nil
         }
         let cut = cut(cuts, in: journal, keeping: now)
-        if !cut.isEmpty { try journal.reconcile(visit, now.merging(cut) { mine, _ in mine }, within: ours, shown: true, orphaned: olderOf, revive: revive) }
-        try journal.reconcile(visit, now, within: ours, shown: true, orphaned: olderOf, revive: revive)
+        if !cut.isEmpty { try journal.reconcile(visit, now.merging(cut) { mine, _ in mine }, within: ours, shown: true, orphanedShown: olderOf, revive: revive) }
+        try journal.reconcile(visit, now, within: ours, shown: true, orphanedShown: olderOf, revive: revive)
     }
 
     /// Places deleted by hand on another device, by key and when: a removed

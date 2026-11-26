@@ -261,7 +261,7 @@ final class SiteItems: ObservableObject {
     /// thing, never over another offer, and not where Skip was said three
     /// times this week.
     func mine(_ item: SiteItem, on tab: Tab) {
-        guard let action = actions(for: item, on: tab).first, state(action.skill) == .on, !footQuiet(action.skill),
+        guard Hints.footOffers, let action = actions(for: item, on: tab).first, state(action.skill) == .on, !footQuiet(action.skill),
               !told.contains(item.key), Hints.shared.offered[tab.id] == nil, let here = tab.address?.absoluteString else { return }
         told.insert(item.key)
         offered[tab.id] = item

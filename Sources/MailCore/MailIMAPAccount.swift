@@ -47,6 +47,17 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
     private var justSent: [String: (raw: Data, thread: String)] = [:]
     /// Without CONDSTORE: when every flag of a folder was last read.
     private var sweptAt: [String: Date] = [:]
+    /// IDLE's line is up on the inbox and tells of its changes: a sync
+    /// reads the inbox when it told (or a minute on), and the other folders
+    /// every few minutes (`sweepEvery`), not every folder at every ask.
+    private var idleLive = false
+    private var inboxTold = true
+    private var inboxAt = Date.distantPast
+    private var sweptOthers = Date.distantPast
+    /// Every folder at the next sync: mail reloaded by hand, its space come up.
+    private var wholeNext = false
+    static let sweepEvery: TimeInterval = 180
+    static let inboxEvery: TimeInterval = 60
 
     /// How far back folders other than the inbox are kept; how many of the
     /// inbox's and Sent's newest come whole; the last days whose mail
@@ -247,8 +258,6 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
     private func archive() async throws -> IMAPFolder {
         if gmail, let all = try await folder(role: "all") { return all }
         if let there = try await folder(role: "archive") { return there }
-        let delimiter = folders.first?.delimiter ?? "/"
-        _ = delimiter
         try await on { try await $0.create("Archive") }
         return try await listed(force: true).first { Self.role($0) == "archive" } ?? IMAPFolder(name: "Archive", delimiter: "/", attributes: ["\\archive"])
     }
@@ -461,8 +470,23 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
         let all = try await synced()
         // The column's labels: every folder, and those this Mac keeps alone.
         if first || Date().timeIntervalSince(listedAt) < 1 { _ = try await keepLabels(now: Date(), force: true) }
+        let now = Date()
+        // Without IDLE, or a while since, or a mail just sent: every folder.
+        let whole = first || !idleLive || wholeNext || !justSent.isEmpty || now.timeIntervalSince(sweptOthers) >= Self.sweepEvery
+        let inboxDue = whole || inboxTold || now.timeIntervalSince(inboxAt) >= Self.inboxEvery
+        if whole {
+            sweptOthers = now
+            wholeNext = false
+        }
         var changed = false
         for folder in all {
+            let inbox = Self.role(folder) == "inbox"
+            guard whole || inbox && inboxDue else { continue }
+            if inbox {
+                // Told again while it reads: read again after.
+                inboxTold = false
+                inboxAt = now
+            }
             changed = try await sync(folder, first: first) || changed
             if first, Self.role(folder) == "inbox" {
                 MailOps.layOver(store)
@@ -481,7 +505,8 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
             store.set("attachments", "1")
             store.set("pruned", String(Date().timeIntervalSince1970))
         }
-        store.set("synced", String(Date().timeIntervalSince1970))
+        // Nothing changed: the threads are as this sync found them already.
+        if changed || first || store.value("synced") == nil { store.set("synced", String(Date().timeIntervalSince1970)) }
         _ = try? await countLabels(now: Date())
         await keepSendAs(now: Date())
         startIdle()
@@ -583,7 +608,7 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
         state.exists = selected.exists
         state.modseq = selected.modseq
         if selected.next > 0 { state.next = max(state.next, selected.next) }
-        places.set(folder.name, state)
+        if state != kept { places.set(folder.name, state) }
         return changed
     }
 
@@ -728,10 +753,16 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
                     }
                     wait = 5
                     while !Task.isCancelled {
-                        if try await client.idle(seconds: 25 * 60) { told() }
+                        if try await client.idle(seconds: 25 * 60) {
+                            await self?.heard()
+                            told()
+                        }
                     }
+                    await self?.lost()
                     await client.logout()
                 } catch {
+                    // Down: every folder at each ask until it is up again.
+                    await self?.lost()
                     try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
                     wait = min(wait * 2, 300)
                 }
@@ -743,8 +774,21 @@ public actor MailIMAPAccount: MailProvider, MailSyncing {
     private func idle(on client: IMAPClient) -> Bool {
         guard !closed else { return false }
         idler = client
+        idleLive = true
         return true
     }
+
+    /// IDLE told of a change in the inbox: read at the next sync.
+    private func heard() { inboxTold = true }
+
+    /// IDLE's line gone: nothing tells of the inbox until it is back.
+    private func lost() {
+        idleLive = false
+        inboxTold = true
+    }
+
+    /// Every folder read at the next sync, not only the inbox IDLE watches.
+    public func sweepSoon() { wholeNext = true }
 
     // MARK: - MailProvider
 

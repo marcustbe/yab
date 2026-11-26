@@ -229,6 +229,9 @@ final class Hints: ObservableObject {
     /// Tabs a row just sent somewhere an agent can act, and where: the pill
     /// at the page's foot, until the page is touched or left.
     @Published var offered: [UUID: String] = [:]
+    /// Yap: the page's foot never offers a skill ("Suggested · Skip · Do
+    /// What It Asks"); Marcus asked for the behavior gone.
+    static let footOffers = false
     /// What the pill offers on such a tab when its site has no skill for
     /// it: cancelling a subscription.
     @Published var extra: [UUID: Skills.Action] = [:]
@@ -495,10 +498,10 @@ final class Hints: ObservableObject {
                 // open would set a second agent typing into the same box.
                 if let draft = hint.draft, hint.seen == nil {
                     Landing.loaded(tab, at: url) { Agents.shared.write(draft, on: tab) }
-                } else if hint.cancel == true {
+                } else if hint.cancel == true, Hints.footOffers {
                     self.extra[tab.id] = Hints.cancelling
                     self.offered[tab.id] = url.absoluteString
-                } else if !Skills.actions(for: url).isEmpty {
+                } else if Hints.footOffers, !Skills.actions(for: url).isEmpty {
                     self.offered[tab.id] = url.absoluteString
                 }
             }

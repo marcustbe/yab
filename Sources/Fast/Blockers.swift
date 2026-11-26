@@ -103,8 +103,22 @@ enum Blockers {
     static var extensions: Extensions { Extensions.shared }
 
     static func isBlocker(_ id: String) -> Bool {
-        isBlocker(id, folder: Extensions.folder(for: id))
+        if known[id] != nil { return true }
+        let folder = Extensions.folder(for: id)
+        // Read again only when its manifest changed: Settings › Privacy asks
+        // for every extension several times a redraw, and each ask read and
+        // parsed its manifest, and a blocker's rule files, from disk.
+        let manifest = folder.appendingPathComponent("manifest.json")
+        let stamp = (try? manifest.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if let stamp, let kept = verdicts[id], kept.stamp == stamp, kept.folder == folder { return kept.blocker }
+        let blocker = isBlocker(id, folder: folder)
+        verdicts[id] = stamp.map { (folder, $0, blocker) }
+        return blocker
     }
+
+    /// Whether each extension is a blocker, with its folder and its
+    /// manifest's date when that was read.
+    private static var verdicts: [String: (folder: URL, stamp: Date, blocker: Bool)] = [:]
 
     /// Its short name: AdBlock's full one is a sentence.
     static func name(_ id: String) -> String {

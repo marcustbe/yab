@@ -778,6 +778,9 @@ final class Boosts: ObservableObject {
         trials[tab.id]?.problem = "The page changed. Undo this trial and ask again on the new page."
     }
 
+    /// The day a check's key names, made once rather than per plugin per page.
+    private static let checkDay = ISO8601DateFormatter()
+
     func navigated(_ tab: Tab) {
         if let trial = trials[tab.id], tab.address != trial.url {
             trials[tab.id]?.ready = false
@@ -786,7 +789,7 @@ final class Boosts: ObservableObject {
         guard !safeMode, !tab.shy else { return }
         for record in on(tab.address, in: AddonProfiles.of(tab)) where record.enabled {
             guard let package = packages[record.id], !package.checks.isEmpty else { continue }
-            let key = record.id + ":" + (tab.address?.host ?? "") + ":" + record.revision + ":" + String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+            let key = record.id + ":" + (tab.address?.host ?? "") + ":" + record.revision + ":" + String(Boosts.checkDay.string(from: Date()).prefix(10))
             guard !checked.contains(key), record.lastCheck.map({ Date().timeIntervalSince($0) > 86_400 }) ?? true else { continue }
             checked.insert(key)
             let url = tab.address

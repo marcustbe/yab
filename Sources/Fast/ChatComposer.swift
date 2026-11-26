@@ -114,6 +114,9 @@ struct ChatComposer: View {
             }
             if let trouble { troubleRow(trouble.0, trouble.1) }
             field
+            // Under the field, as Ghost has them: the project the chat is
+            // in and the model it asks (Yap).
+            ChatFootRow(browser: browser, chat: chat, newProject: newProject)
         }
         .padding(.horizontal, ChatLook.fieldInset)
         .padding(.bottom, foot)
@@ -122,7 +125,7 @@ struct ChatComposer: View {
             if attach.menu {
                 ChatAddMenu(browser: browser, chat: chat, attach: attach)
                     .padding(.leading, 10)
-                    .padding(.bottom, foot + fieldHeight + 6) // design: over the field, the foot's air and a gap under it
+                    .padding(.bottom, foot + ChatFootRow.room + fieldHeight + 6) // design: over the field, the row under it, the foot's air and a gap under it
                     .transition(.opacity.combined(with: .offset(y: 4)).combined(with: .scale(scale: 0.98, anchor: .bottomLeading)))
             }
         }
@@ -236,7 +239,8 @@ struct ChatComposer: View {
         // One line until the words, or a tab to talk about, need more: then
         // two rows, the words over the buttons.
         // A new chat begun in a project wears its pill by the +, which picks another.
-        let pill = chat == nil ? Projects.shared.project(newProject) : nil
+        // The project now stands under the field (ChatFootRow).
+        let pill: Project? = nil
         let long = ChatComposer.long(words, chip: nil, button: buttonWidth) || !attached.isEmpty || pill != nil
         let shelf = attached.filter { $0.file != nil }
         return VStack(alignment: .leading, spacing: long ? 10 : 8) {
@@ -490,7 +494,7 @@ struct ChatComposer: View {
         switch item {
         case .tab(let id):
             if let tab = browser.chatTab(id) {
-                ChatChip(words: tab.title.isEmpty ? ChatComposer.host(tab) : tab.title, tip: "Not about this tab", shrinks: shrinks, remove: away) {
+                ChatChip(words: ChatComposer.site(tab), tip: "Not about this tab", shrinks: shrinks, remove: away) {
                     SiteMark(host: ChatComposer.host(tab), size: 14, icon: tab.icon)
                 }
             }
@@ -519,7 +523,7 @@ struct ChatComposer: View {
         ChatAttachedRow(spacing: 6, inset: 10) {
             ForEach(items) { item in
                 if let url = item.file {
-                    ChatShelfTile(url: url, broken: item.trouble() != nil) { attach.remove(item, chat: chat, browser: browser) }
+                    ChatShelfTile(url: url, broken: item.trouble(within: 1) != nil) { attach.remove(item, chat: chat, browser: browser) }
                 }
             }
         }
@@ -558,22 +562,21 @@ struct ChatComposer: View {
             // The same round button as Send: words steer what it works on,
             // and a picture added with none goes to it on its own.
             let ready = !trimmed.isEmpty || trouble == nil
-            Button { send(later: false) } label: { Symbol("arrow.up", size: 13) }
+            Button { send(later: false) } label: { Symbol("arrow.up", size: 11) }
                 .buttonStyle(.yab(.primary, .small, tint: .accentColor, icon: .round))
                 .disabled(!ready)
                 .keyTip(trimmed.isEmpty ? "Send" : "Steer: into what it is doing now", keys: "\u{21A9}")
                 .focusable(false)
                 .opacity(ready ? 1 : 0.4)
         } else {
-            // Only with something to send: an empty field has nothing to press.
+            // Always at the field's right (Yap): the accent once there is
+            // something to send, a quiet gray circle before.
             let ready = (!trimmed.isEmpty || alone) && trouble == nil
-            Button { send(later: false) } label: { Symbol("arrow.up", size: 13) }
-                .buttonStyle(.yab(.primary, .small, tint: .accentColor, icon: .round))
+            Button { send(later: false) } label: { Symbol("arrow.up", size: 11) }
+                .buttonStyle(.yab(ready ? .primary : .secondary, .small, tint: ready ? .accentColor : nil, icon: .round))
                 .disabled(!ready)
                 .keyTip("Send", keys: "\u{21A9}")
                 .focusable(false)
-                .opacity(ready ? 1 : 0)
-                .scaleEffect(ready ? 1 : 0.6)
                 .animation(still ? nil : Motion.chatQuick, value: ready)
         }
     }
@@ -584,7 +587,7 @@ struct ChatComposer: View {
 
     /// The first of what goes with the words that can't, and why.
     private var trouble: (ChatAttachment, String)? {
-        attached.lazy.compactMap { item in item.trouble().map { (item, $0) } }.first
+        attached.lazy.compactMap { item in item.trouble(within: 1).map { (item, $0) } }.first
     }
 
     /// Over the field, as Dia's: which one can't go, and the same words
@@ -620,8 +623,9 @@ struct ChatComposer: View {
         let text = trimmed
         guard !text.isEmpty || alone else { return }
         // Not with one that can't go: the line over the field says which,
-        // and Ask Without It sends the words without it.
-        guard trouble == nil else { return }
+        // and Ask Without It sends the words without it. Asked of the disk
+        // now, not as the field last drew it.
+        guard attached.allSatisfy({ $0.trouble(within: 0) == nil }) else { return }
         if let chat, let problem = Agents.shared.followUpProblem(chat.id) {
             browser.toaster.pop(problem, mark: "iphone")
             return
@@ -761,11 +765,26 @@ struct ChatComposer: View {
         (tab.address?.host() ?? tab.label).replacingOccurrences(of: "www.", with: "")
     }
 
+    /// A tab's chip: its title up to the first dash, "Mac (computer)" of
+    /// "Mac (computer) - Wikipedia" (Yap, 2026-11-25); no title, its host.
+    static func site(_ tab: Tab) -> String {
+        guard !tab.title.isEmpty else { return host(tab) }
+        var title = tab.title
+        for dash in [" - ", " – ", " — "] {
+            if let cut = title.range(of: dash) { title = String(title[..<cut.lowerBound]) }
+        }
+        title = title.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? tab.title : title
+    }
+
     /// The words too long for the one line beside the buttons, or more
     /// than one line of their own: the field opens into two rows.
     static func long(_ words: String, chip: String?, button: CGFloat) -> Bool {
         if words.contains("\n") { return true }
         guard !words.isEmpty else { return false }
+        // Past this many letters no column holds them on one line (620 at
+        // most, a letter 2.5 at least): not measured on every key.
+        if words.utf16.count > 300 { return true }
         let font = NSFont.systemFont(ofSize: 13.5)
         let width = (words as NSString).size(withAttributes: [.font: font]).width
         let chipWidth = chip.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width + 40 } ?? 0
@@ -1597,6 +1616,21 @@ enum ChatAttachment: Equatable, Identifiable {
         return nil
     }
 
+    /// trouble(), as the disk said it within `age` seconds: the field
+    /// asks on every key, the disk is asked at most once a second a file.
+    /// 0 asks now, and keeps that for the next.
+    @MainActor func trouble(within age: TimeInterval) -> String? {
+        guard case .file(let url) = self else { return nil }
+        let now = Date()
+        if age > 0, let told = Self.told[url], now.timeIntervalSince(told.at) < age { return told.said }
+        let said = trouble()
+        if Self.told.count > 64 { Self.told = [:] }
+        Self.told[url] = (now, said)
+        return said
+    }
+
+    @MainActor private static var told: [URL: (at: Date, said: String?)] = [:]
+
     /// The one of these a failed turn's error names: its file by name, or
     /// the only picture when the error is about a picture.
     static func blamed(_ error: String, among items: [ChatAttachment]) -> ChatAttachment? {
@@ -2276,8 +2310,28 @@ struct ChatChip<Mark: View>: View {
     }
 
     @ViewBuilder private var label: some View {
-        let line = Text(words).lineLimit(1).frame(maxWidth: 190, alignment: .leading)
+        // Short, a page's name cut early: the chip is a hint of what goes along (Yap).
+        // Hugs its words: a short name never gets the cap's room (Yap: "the
+        // container for the site name is bigger than the site name").
+        let line = HugWidth(most: 88) { Text(words).lineLimit(1) }
         if shrinks { line } else { line.fixedSize(horizontal: true, vertical: false) }
+    }
+}
+
+/// Its one child at its own width, no wider than `most` nor than offered.
+struct HugWidth: Layout {
+    var most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let own = child.sizeThatFits(.unspecified)
+        let width = min(own.width, most, proposal.width ?? .infinity)
+        return CGSize(width: width, height: child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
 
@@ -2528,4 +2582,61 @@ private struct ChatDone: View {
         return line("Done and close \(tabs)", done.keys) + "\n"
             + line("Done, keep \(left == 1 ? "the tab" : "the tabs")", keepDone.keys)
     }
+}
+
+// MARK: - under the field
+
+/// The row under the chat's field, as Ghost's: the project on the left,
+/// which a click changes (a new chat's, or moves this one), and the model
+/// for what is asked next on the right.
+struct ChatFootRow: View {
+    let browser: Browser
+    let chat: Chat?
+    /// A new chat's project (Browser.chatNewProject), as the field hears it.
+    let newProject: String?
+    @ObservedObject private var projects = Projects.shared
+    @State private var anchor = ChatViewAnchor()
+
+    private var project: Project? {
+        projects.project(chat?.project ?? (chat == nil ? newProject : nil))
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                if chat != nil {
+                    ChatMoves.ask(in: browser)
+                } else if let view = anchor.view {
+                    ActionMenu.show(ChatProjectPill.menu(browser: browser, current: project?.id ?? ""), under: view)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if let project {
+                        ProjectCircle(project: project, size: 14)
+                    } else {
+                        Symbol("folder", size: 10)
+                    }
+                    Text(project?.name ?? "No project")
+                        .lineLimit(1)
+                    Symbol("chevron.up.chevron.down", size: 8, weight: .semibold)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.muted)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .focusEffectDisabled()
+            .background(ChatProjectAnchorView(box: anchor))
+            .keyTip(chat == nil ? "Project for this chat" : "Move to a project")
+            Spacer(minLength: 0)
+            ChatModelLine(browser: browser, chat: chat)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: Self.height)
+    }
+
+    static let height: CGFloat = 18
+    /// What it adds under the field: itself and the gap over it.
+    static let room: CGFloat = height + 6
 }

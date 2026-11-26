@@ -196,10 +196,18 @@ struct AgentRowView: View {
         .padding(.trailing, SideBar.endInset) // design: a tab row's own ends, its face where a tab's cross is
         .frame(height: SideBar.row)
         .contentShape(RoundedRectangle(cornerRadius: SideBar.radius, style: .continuous))
-        .background(
-            RoundedRectangle(cornerRadius: SideBar.radius, style: .continuous)
-                .fill(front(shown) || open ? Palette.wash(on: tone) : Palette.resting(on: tone, hovering: hovering))
-        )
+        .background {
+            // Yap: at rest the rows' hover gray, as the address plate wears
+            // it (PlateGround), a step darker under the pointer; not the
+            // lifted white.
+            let shape = RoundedRectangle(cornerRadius: SideBar.radius, style: .continuous)
+            if front(shown) || open {
+                shape.fill(Palette.wash(on: tone))
+            } else {
+                shape.fill(Palette.hover(on: tone))
+                    .overlay(shape.fill(Palette.hover(on: tone)).opacity(hovering ? 0.7 : 0))
+            }
+        }
     }
 
     @ViewBuilder private func lead(_ shown: AgentRow.Shown) -> some View {

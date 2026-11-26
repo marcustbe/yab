@@ -10,10 +10,11 @@ import SyncKit
 
 extension SyncCenter {
     /// The open requests waiting for this Mac, each opened once.
-    func takeOpenRequests() {
+    /// `sends`: the `send` records, when the caller has read them already.
+    func takeOpenRequests(_ sends: [SyncKit.Record]? = nil) {
         guard let journal else { return }
         let device = Self.deviceID
-        for record in journal.all(SyncChats.send) where record["kind"]?.string == "open" {
+        for record in sends ?? journal.living(SyncChats.send) where record["kind"]?.string == "open" {
             // Read from the very record whose receipt is claimed.
             let space = OpenOnMac.space(record["space"])
             do {
