@@ -71,7 +71,7 @@ struct DiaryWordKeysTests {
 
         // Still found by its words.
         let hits = await diary.pages("Renamed")
-        #expect(hits.contains { $0.url == one })
+        #expect(hits.contains { $0.key == key })
     }
 
     @Test func aFileWithoutWordKeysIsFilledOnce() async throws {
@@ -87,5 +87,48 @@ struct DiaryWordKeysTests {
         let after = await Self.onQueue(reopened) { reopened.int("SELECT COUNT(*) FROM wordkeys", []) }
         #expect(after == before)
         #expect(await Self.inStep(reopened))
+    }
+}
+
+// History's writes: a visit within moments, a title alone later, and both
+// on disk once quit writes what is waiting (`flushNow`).
+@MainActor struct HistoryWaitingWriteTests {
+    @Test func flushNowWritesWhatIsWaiting() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("history.json")
+        let url = URL(string: "https://waiting.example/page")!
+        let history = History(file: file)
+        history.record(url, title: "First")
+        history.flushNow()
+        #expect(History(file: file).title(of: url) == "First")
+        history.retitle(url, title: "Renamed")
+        history.flushNow()
+        #expect(History(file: file).title(of: url) == "Renamed")
+        // Read off the main thread as launch does: the same places.
+        guard case .places(let places, _) = History.read(file) else { Issue.record("not read"); return }
+        #expect(places[History.key(for: url)]?.title == "Renamed")
+    }
+}
+
+@MainActor struct HotkeysMenuWalkTests {
+    @Test func firstItemByTitleAsTheMenusAreReadDown() {
+        let menu = NSMenu()
+        let file = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let deep = NSMenuItem(title: "Close Tab", action: nil, keyEquivalent: "w")
+        sub.addItem(deep)
+        file.submenu = sub
+        menu.addItem(file)
+        menu.addItem(NSMenuItem(title: "Close Tab", action: nil, keyEquivalent: "x"))
+        #expect(Hotkeys.itemsByTitle(in: menu)["Close Tab"] === deep)
+    }
+}
+
+struct CommandTypedNameTests {
+    @Test func typedNameIsNormalizedNameWhateverCameBefore() {
+        for text in ["  Reload Page… ", "new  tab", "  Reload Page… ", "Don’t", ""] {
+            #expect(Command.typedName(text) == Command.normalizedName(text))
+        }
     }
 }

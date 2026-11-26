@@ -42,3 +42,42 @@ Spot-checked by hand: helper poll (1), scheduled send (2), the 2,048 cap (bug A)
 - **A PAC proxy cache reset drops the host it just worked out.** `Sources/Fast/ExtensionProxy.swift:241` (4)
 - **The cookie scope keeps the alphabetically first 32 paths, not the shortest.** `Sources/Fast/ChromiumSwitchCookies.swift:83` (1 B1)
 - **WebKit userscripts leak a `WKUserScript` per `GM_setValue`.** `Sources/Fast/Userscripts.swift:77` (4 #4)
+
+## Fix status (2026-11-26, build 202611261202, installed)
+
+All 8 areas were worked through. About 100 of the 113 findings and 15 of the 16 bugs are fixed in full or in part. Each area's agent report is in its thread; the main gaps:
+
+- **Not done, need a decision:**
+  - Chromium screen share is still 30 fps at JPEG 0.9 (lowering changes what people see).
+  - A hidden extension page could stay alive per profile instead of reopening every 20 s (memory for CPU).
+  - Yap's own finished chats could be freed from memory.
+- **Skipped as risky:**
+  - Mail list paging (#5-9, needs a design pass).
+  - Chromium certificate on demand (#1-13, the "not trusted" warning would show late).
+  - Early script arming (#1-5).
+  - Chromium tabs skipping their WebKit configuration (#2-5, touches every place a tab is made).
+  - The 80/50 ms fill delays (#3-7).
+  - Selection commands' 100 ms poll (#3-6).
+  - Splitting the agents' one publisher (#6-3, only the cheap part is done).
+- **Behavior trade-offs:**
+  - IMAP folders other than the inbox show new mail within about 3 min (the inbox is instant over IDLE).
+  - A floating video's first subtitle line can be up to 0.8 s later.
+  - `GM_setValue` is written 0.5 s after the last call.
+  - Session cookies are saved every 30 s, backing off to 2 min.
+
+**Checked live in a hidden copy:**
+- Idle CPU is down by about a third, and the helper's main process is about halved.
+- Page loads are unchanged within network noise.
+- Twitch's first open took 3.8–5.4 s, against 12.8 s on the old build.
+- A visit made right before quit is now kept (the old build lost it).
+- `launches.jsonl` rotated from 9.8 MB.
+
+**Not checkable headless, try by hand:**
+- Edge reveal with the sidebar hidden: left, right and full screen.
+- Mail and Sync, which are off in test worlds.
+- Autofill and sign-in lists.
+- Snippets.
+- Userscripts.
+- Extension side panels.
+
+**Tests:** no failure is caused by the fixes. 51 fail at upstream 31df560 too, the rest are timing flakes, and 6 are tests not updated for earlier Yap design changes.

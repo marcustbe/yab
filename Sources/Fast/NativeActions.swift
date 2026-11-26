@@ -391,7 +391,7 @@ enum NativeActions {
         "import-extensions", "agents-ask-sound", "dev-agents-allowed", "agents-claude", "agents-codex", "agents-cursor", "agents-details",
         "dev-measure", "dev-servers", "dev-command", "dev-claude", "dev-codex", "dev-mcp", "agents-skills", "agents-model-tasks",
         "agents-model-commands", "agents-model-drafts", "agents-model-field", "models-add", "models-mac", "models-lists", "memory-notes",
-        "memory-finder", "skills-new", "skills-yours", "skills-built-in", "space-dots", "field-size", "reading-mode", "site-notifications",
+        "memory-finder", "skills-new", "skills-yours", "skills-built-in", "space-dots", "sidebar-speed", "field-size", "reading-mode", "site-notifications",
         "reader-customize", "reader-colors", "browser-look", "page-kept", "field-fallbacks", "field-sections", "frequent-reach", "pins", "boosts",
         "boost-list", "boosts-sign-ins", "add-extension", "mail-all-accounts", "mail-default", "mail-sorting", "mail-splits", "mail-ahead-consent",
         "use-yab-passwords", "connect-password-manager", "never", "bring-cards", "drives", "by-site", "agents-drives", "save-to", "sync-devices",

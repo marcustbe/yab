@@ -872,7 +872,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         let work = DispatchWorkItem { [weak self] in
             guard let self, let web = self.builtPage, !self.isBlank, !self.loading else { return }
             let address = self.address
-            func ask(_ script: String) {
+            @MainActor func ask(_ script: String) {
                 web.call(script, in: .yab, gesture: false) { [weak self, weak web] result in
                     guard let self, let web, self.builtPage === web, self.address == address, !self.loading else { return }
                     let answer = try? result.get()
@@ -1048,7 +1048,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 guard let self, self.retoneArrival == arrival else { return }
                 // A page loading behind, in no window, is looked at once,
                 // when it has settled: nobody sees it wear the ones between.
-                if delay != delays.last, let view = self.builtPage as? NSView, view.window == nil { return }
+                if delay != delays.last, let view = self.builtPage, view.window == nil { return }
                 self.retone(fresh: true, color: self.tone == nil || self.lastY <= 1)
             }
         }

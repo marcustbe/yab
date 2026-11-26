@@ -85,6 +85,24 @@ struct ChromiumSwitchCookiesTests {
         #expect(scope.covers(cookie("a", domain: ".switch.test").key))
     }
 
+    /// A long list keeps "/", the paths cookies already live on, then the
+    /// shortest seen: sorted as text it kept the alphabetically first 32.
+    @Test func aLongPathListKeepsKnownAndShortestPaths() {
+        let seen = Set((0..<40).map { "/a/" + String(repeating: "x", count: $0 + 1) } + ["/z"])
+        let scope = ChromiumCookieScope(host: "switch.test", paths: seen, known: ["/zz/deep/cookie"])
+        #expect(scope.paths.count == 32)
+        #expect(Array(scope.paths.prefix(3)) == ["/", "/zz/deep/cookie", "/z"])
+        #expect(!scope.paths.contains("/a/" + String(repeating: "x", count: 40)))
+        #expect(scope.covers(cookie("a", domain: "switch.test", path: "/zz/deep/cookie").key))
+    }
+
+    /// WebKit's jar is read at the deepest paths only: each holds every cookie above it.
+    @Test func webKitIsReadAtTheDeepestPaths() {
+        let scope = ChromiumCookieScope(host: "switch.test", paths: ["/a", "/a/b", "/apple", "/c/"])
+        #expect(Set(scope.readURLs.map(\.path)) == ["/a/b", "/apple", "/c"])
+        #expect(scope.urls.count == 5)
+    }
+
     private func row(_ cookie: ChromiumDRMCookie) -> ChromiumCookieImportRow {
         ChromiumCookieImportRow(cookie: cookie, fingerprint: ChromiumSwitchCookieLedger.fingerprint(cookie), payload: cookie.chromium)
     }
